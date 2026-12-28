@@ -1,0 +1,1221 @@
+import AppKit
+
+typealias R = NSRect
+typealias P = NSPoint
+typealias C = NSColor
+func surface(_ light:Int,_ dark:Int)->C {
+    C(name:nil) { appearance in
+        let rgb = appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? dark : light
+        return C(srgbRed:Double(rgb >> 16)/255,green:Double((rgb >> 8)&255)/255,
+                 blue:Double(rgb&255)/255,alpha:1)
+    }
+}
+let bg = surface(0xF1F3F5,0x191B1F)
+let panelSurface = surface(0xFDFDFE,0x292B30)
+let white = C.labelColor, muted = C.secondaryLabelColor
+let accent = C.controlAccentColor
+
+func box(_ r:R,_ c:C,_ radius:Double=0) {
+    c.setFill()
+    NSBezierPath(roundedRect:r,xRadius:radius,yRadius:radius).fill()
+}
+func label(_ text:String,_ r:R,_ size:Double=14,_ color:C=white,_ weight:NSFont.Weight = .regular,_ align:NSTextAlignment = .left) {
+    let style = NSMutableParagraphStyle()
+    style.alignment = align
+    style.lineBreakMode = .byTruncatingMiddle
+    let font = NSFont.systemFont(ofSize:size,weight:weight)
+    let attributes:[NSAttributedString.Key:Any] = [.font:font,.foregroundColor:color,.paragraphStyle:style]
+    let height = (text as NSString).size(withAttributes:attributes).height
+    (text as NSString).draw(in:R(x:r.minX,y:round(r.midY-height/2),width:r.width,height:height+2),withAttributes:attributes)
+}
+func symbol(_ name:String,_ x:Double,_ y:Double,_ size:Double,_ color:C) {
+    let cfg = NSImage.SymbolConfiguration(pointSize:size,weight:.medium).applying(.init(paletteColors:[color]))
+    guard let img = NSImage(systemSymbolName:name,accessibilityDescription:nil)?.withSymbolConfiguration(cfg) else {return}
+    img.draw(at:P(x:x-img.size.width/2,y:y-img.size.height/2),from:.zero,operation:.sourceOver,fraction:1)
+}
+
+final class MapView:NSView, NSToolbarDelegate {
+    override var isFlipped:Bool { true }
+    override var acceptsFirstResponder:Bool { true }
+    var root = Node("Orbit",[])
+    lazy var current = root
+    lazy var sectors = makeSectors(root)
+    var hover:Node? {didSet {panel.retint()}}
+    let panel = RankPanel()
+    let footer = Footer()
+    let meter = CenterMeter(frame:.zero)
+    let welcome = WelcomeView(frame:.zero)
+    let inspector = InspectionCard(frame:.zero)
+    var optionHeld = false {didSet {if optionHeld != oldValue {refreshLens()}}}
+    var lensPinned = false {didSet {refreshLens()}}
+    var returnNode:Node?
+    var returnStrength = 0.0
+    var flashTimer:Timer?
+    var intro = 1.0
+    var introTimer:Timer?
+    var estimate:Double?
+    var lastCount:Int64?
+    var lastScope:Bool?
+    func updateMeters() {
+        meter.update(active:scanning && source == nil,fraction:estimate ?? 0)
+        footer.meter.update(active:scanning && source != nil,fraction:estimate)
+        footer.needsLayout = true
+    }
+    weak var divider:OrbitSplit?
+    let pathBar = OrbitPathControl()
+    private lazy var pathWidth = pathBar.widthAnchor.constraint(equalToConstant:80)
+    private var volumeRoot = false
+    private static func pathIcon(_ symbol:String)->NSImage? {
+        guard let glyph = NSImage(systemSymbolName:symbol,accessibilityDescription:nil)?
+            .withSymbolConfiguration(.init(pointSize:14,weight:.regular)) else {return nil}
+        let result = NSImage(size:NSSize(width:16,height:16),flipped:false) { rect in
+            let ratio = min(rect.width/glyph.size.width,rect.height/glyph.size.height)
+            let w = glyph.size.width*ratio, h = glyph.size.height*ratio
+            glyph.draw(in:NSRect(x:rect.midX-w/2,y:rect.midY-h/2,width:w,height:h),
+                       from:.zero,operation:.sourceOver,fraction:1)
+            return true
+        }
+        result.isTemplate = true
+        return result
+    }
+    private static let folderIcon = pathIcon("folder")
+    private static let diskIcon = pathIcon("internaldrive")
+    // Include virtual groups in back navigation without changing filesystem paths.
+    private var trail = [Node]()
+    var route:[Node] {trail.last === current ? trail : current.path}
+    func updateBreadcrumbs() {
+        let icon = current === root && volumeRoot ? Self.diskIcon : Self.folderIcon
+        pathBar.setPath(route.map(\.name),icon:grouped ? nil : icon)
+        if let bar = window?.toolbar, bar.items.contains(where:{$0.itemIdentifier == pathID}) {
+            if route.count > 1 {
+                if !bar.items.contains(where:{$0 === back}) {bar.insertItem(withItemIdentifier:back.itemIdentifier,at:0)}
+            } else if let index = bar.items.firstIndex(where:{$0 === back}) {
+                bar.removeItem(at:index)
+            }
+        }
+        resizePath()
+    }
+    @objc func resizePath() {
+        // Reserve the leading controls, scan actions and a draggable gap.
+        let available = (window?.frame.width ?? 900)-516
+        let width = min(640,max(80,pathBar.preferredWidth),max(270,available))
+        if width != pathWidth.constant {pathWidth.constant = width}
+    }
+    let back = NSToolbarItem(itemIdentifier:.init("Orbit.Back"))
+    let reloadButton = NSToolbarItem(itemIdentifier:.init("Orbit.Reload"))
+    let toggle = NSToolbarItem(itemIdentifier:.init("Orbit.Ranking"))
+    let openButton = NSMenuToolbarItem(itemIdentifier:.init("Orbit.Open"))
+    let pathID = NSToolbarItem.Identifier("Orbit.Path")
+    lazy var start = NSButton(title:"选择文件夹…",target:self,action:#selector(choose))
+    lazy var drive = NSButton(title:"扫描启动数据卷",target:self,action:#selector(scanVolume))
+    lazy var learn = NSButton(title:"了解扫描范围与权限",target:self,action:#selector(permissions))
+    var dark:Bool {effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua}
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        panel.retint()
+    }
+    func prepare() {
+        panel.setup(self)
+        footer.setup(self)
+        addSubview(welcome)
+        addSubview(meter)
+        inspector.isHidden = true
+        addSubview(inspector)
+        footer.age.target = self
+        footer.age.action = #selector(toggleLens)
+        pathBar.map = self
+        pathBar.frame.size = NSSize(width:pathWidth.constant,height:28)
+        pathWidth.isActive = true
+        for b in [start,drive,learn] {addSubview(b)}
+        start.controlSize = .large
+        drive.controlSize = .large
+        start.bezelStyle = .rounded
+        drive.bezelStyle = .rounded
+        start.image = NSImage(systemSymbolName:"folder",accessibilityDescription:nil)
+        drive.image = NSImage(systemSymbolName:"internaldrive",accessibilityDescription:nil)
+        for b in [start,drive] {b.imagePosition = .imageLeading}
+        learn.isBordered = false
+        learn.font = .systemFont(ofSize:12)
+        learn.contentTintColor = .secondaryLabelColor
+        syncUI()
+    }
+    func syncUI() {
+        welcome.isHidden = source != nil
+        modes.isEnabled = !scanning
+        back.isEnabled = current.parent != nil
+        reloadButton.isEnabled = source != nil && !scanning
+        openButton.label = scanning ? "取消扫描" : "选择文件夹"
+        openButton.toolTip = openButton.label
+        openButton.image = NSImage(systemSymbolName:scanning ? "stop.circle" : "folder",accessibilityDescription:openButton.label)
+        updateMeters()
+        updateAgeSummary()
+        updateToggle()
+        footer.status.stringValue = source == nil ? status : detail
+        footer.status.toolTip = status + "\n" + detail
+        if !elapsed.isEmpty && !scanning {footer.status.toolTip = status + "\n" + detail + "\n扫描耗时 " + elapsed}
+        start.title = scanning ? "取消扫描" : "选择文件夹…"
+        start.image = NSImage(systemSymbolName:scanning ? "stop.circle" : "folder",accessibilityDescription:nil)
+        start.isHidden = source != nil
+        drive.isHidden = source != nil || scanning
+        learn.isHidden = source != nil || scanning
+        needsLayout = true
+        needsDisplay = true
+    }
+    func updateToggle() {
+        toggle.label = divider?.shown == true ? "隐藏排行" : "显示排行"
+        toggle.toolTip = toggle.label + " (⌘\\)"
+        toggle.isEnabled = source != nil
+    }
+    @objc func toggleRanking() {
+        guard source != nil,let divider else {return}
+        divider.setShown(!divider.shown,animated:true)
+    }
+    @objc func scanVolume() {start(URL(fileURLWithPath:"/System/Volumes/Data"))}
+    @objc func up() {go(route.dropLast().last)}
+
+    var source:URL?
+    var limited = !UserDefaults.standard.bool(forKey:"scanProtectedLocations")
+    var modeName:String {limited ? "受限扫描" : "完整扫描"}
+    lazy var modes:NSSegmentedControl = {
+        let control = NSSegmentedControl(labels:["受限","完整"],trackingMode:.selectOne,target:self,action:#selector(selectScanScope))
+        control.segmentStyle = .automatic
+        control.selectedSegment = limited ? 0 : 1
+        control.setAccessibilityLabel("扫描范围")
+        control.setToolTip("跳过部分敏感目录",forSegment:0)
+        control.setToolTip("尝试访问所有可读目录，可能出现权限提示",forSegment:1)
+        control.sizeToFit()
+        return control
+    }()
+    private let modeID = NSToolbarItem.Identifier("Orbit.Scope")
+    private let helpID = NSToolbarItem.Identifier("Orbit.Info")
+    private let help = NSPopover()
+    func toolbarDefaultItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier] {
+        if source == nil {return [.flexibleSpace,modeID,helpID,.space,openButton.itemIdentifier]}
+        let items = toolbarAllowedItemIdentifiers(toolbar)
+        return route.count > 1 ? items : Array(items.dropFirst())
+    }
+    func toolbarAllowedItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier] {
+        [back.itemIdentifier,pathID,.flexibleSpace,modeID,helpID,.space,reloadButton.itemIdentifier,openButton.itemIdentifier,.space,toggle.itemIdentifier]
+    }
+    private func showResultTools() {
+        guard let bar = window?.toolbar, !bar.items.contains(where:{$0.itemIdentifier == pathID}) else {return}
+        bar.insertItem(withItemIdentifier:pathID,at:0)
+        if let index = bar.items.firstIndex(where:{$0.itemIdentifier == openButton.itemIdentifier}) {
+            bar.insertItem(withItemIdentifier:reloadButton.itemIdentifier,at:index)
+        }
+        bar.insertItem(withItemIdentifier:.space,at:bar.items.count)
+        bar.insertItem(withItemIdentifier:toggle.itemIdentifier,at:bar.items.count)
+    }
+    func toolbar(_ toolbar:NSToolbar,itemForItemIdentifier id:NSToolbarItem.Identifier,willBeInsertedIntoToolbar flag:Bool)->NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier:id)
+        item.autovalidates = false
+        if id == back.itemIdentifier {
+            back.isBordered = true
+            back.visibilityPriority = .high
+            back.label = "上一级"
+            back.toolTip = back.label
+            back.image = NSImage(systemSymbolName:"chevron.left",accessibilityDescription:back.label)
+            back.target = self
+            back.action = #selector(up)
+            back.autovalidates = false
+            back.isEnabled = current.parent != nil
+            return back
+        } else if id == pathID {
+            item.label = "当前位置"
+            item.view = pathBar
+            item.isBordered = false
+            item.visibilityPriority = .high
+        } else if id == reloadButton.itemIdentifier {
+            reloadButton.image = NSImage(systemSymbolName:"arrow.clockwise",accessibilityDescription:"重新扫描")
+            reloadButton.label = "重新扫描"
+            reloadButton.toolTip = reloadButton.label
+            reloadButton.target = self
+            reloadButton.action = #selector(refresh)
+            reloadButton.autovalidates = false
+            reloadButton.isEnabled = source != nil && !scanning
+            return reloadButton
+        } else if id == openButton.itemIdentifier {
+            let menu = NSMenu()
+            for (title,action) in [("选择文件夹…",#selector(choose)),("扫描启动数据卷",#selector(scanVolume))] {
+                let option = menu.addItem(withTitle:title,action:action,keyEquivalent:"")
+                option.target = self
+            }
+            openButton.menu = menu
+            openButton.target = self
+            openButton.action = #selector(choose)
+            openButton.autovalidates = false
+            return openButton
+        } else if id == toggle.itemIdentifier {
+            toggle.image = NSImage(systemSymbolName:"sidebar.right",accessibilityDescription:"空间排行")
+            toggle.autovalidates = false
+            toggle.target = self
+            toggle.action = #selector(toggleRanking)
+            updateToggle()
+            return toggle
+        } else if id == modeID {
+            item.label = "扫描范围"
+            item.view = modes
+        } else if id == helpID {
+            item.label = "权限说明"
+            item.toolTip = "扫描范围与磁盘访问权限"
+            item.image = NSImage(systemSymbolName:"info.circle",accessibilityDescription:item.label)
+            item.target = self
+            item.action = #selector(permissions)
+        } else {return nil}
+        return item
+    }
+    @objc func selectScanScope() {
+        guard !scanning else {modes.selectedSegment = limited ? 0 : 1;return}
+        limited = modes.selectedSegment == 0
+        if !CommandLine.arguments.contains("--check") {
+            UserDefaults.standard.set(!limited,forKey:"scanProtectedLocations")
+        }
+        if source != nil {footer.status.stringValue = "已切换为" + modeName + "，重新扫描后更新结果"}
+        needsDisplay = true
+    }
+    var elapsed = ""
+    @objc func permissions() {
+        if help.isShown {help.performClose(nil);return}
+        let controller = NSViewController()
+        let title = NSTextField(labelWithString:"扫描范围与权限")
+        title.font = .systemFont(ofSize:16,weight:.semibold)
+        let detail = NSTextField(wrappingLabelWithString:"""
+        受限扫描会跳过桌面、文稿、下载和应用容器等位置，统计可能偏小。
+
+        完整扫描会尝试读取更多目录，可能触发系统权限提示。需要时，在“隐私与安全”中为 Orbit 开启“完全磁盘访问权限”，然后重新打开应用。
+
+        切换范围仅影响下一次扫描，不会更改系统授权。两种模式均为只读。
+        """)
+        detail.preferredMaxLayoutWidth = 296
+        let settings = NSButton(title:"打开系统设置…",target:self,action:#selector(openSettings))
+        let stack = NSStackView(views:[title,detail,settings])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top:18,left:18,bottom:18,right:18)
+        detail.widthAnchor.constraint(equalToConstant:296).isActive = true
+        controller.view = stack
+        controller.preferredContentSize = stack.fittingSize
+        help.behavior = .transient
+        help.contentViewController = controller
+        help.show(relativeTo:modes.bounds,of:modes,preferredEdge:.minY)
+    }
+    @objc func openSettings() {
+        help.performClose(nil)
+        let settings = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
+        if !NSWorkspace.shared.open(settings) {
+            NSWorkspace.shared.open(URL(fileURLWithPath:"/System/Applications/System Settings.app"))
+        }
+    }
+    var job:DispatchWorkItem? {didSet {syncUI()}}
+    var token = UUID()
+    var status = "只读扫描，不会修改任何文件"
+    var detail = "按磁盘分配空间统计，包含隐藏文件"
+    var scanning:Bool { job != nil }
+    @objc func choose() {
+        if scanning {cancelScan();return}
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "只读扫描"
+        panel.message = "选择文件夹或磁盘。选择启动磁盘根目录时将扫描数据卷。"
+        if panel.runModal() == .OK,let url = panel.url {start(url)}
+    }
+    @objc func refresh() {
+        if let source,!scanning {start(source)}
+    }
+    func cancelScan() {
+        guard let job else {return}
+        cancellation?.cancel()
+        job.cancel()
+        token = UUID()
+        self.job = nil
+        elapsed = ""
+        status = "已取消扫描"
+        detail = status
+        syncUI()
+    }
+    func start(_ selected:URL) {
+        guard !scanning else {return}
+        welcome.finish()
+        clearEffects()
+        let url = selected.path == "/" ? URL(fileURLWithPath:"/System/Volumes/Data") : selected
+        let restrictScan = limited
+        let started = ProcessInfo.processInfo.systemUptime
+        elapsed = ""
+        let previousCount = source?.path == url.path && lastScope == restrictScan ? lastCount : nil
+        estimate = source == nil ? 0 : ScanEstimate.fraction(0,previousCount)
+        let id = UUID()
+        token = id
+        status = "正在扫描 · " + url.path
+        detail = "正在读取文件信息…"
+        clearFocus()
+        let stop = Progress(totalUnitCount:1)
+        let work = DispatchWorkItem { [weak self] in
+            let total = previousCount ?? ScanEstimate.volumeEntries(url)
+            let scanner = Scanner(cancelled:{stop.isCancelled},report:{ stats in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,self.token == id else {return}
+                    let byCount = ScanEstimate.fraction(stats.visited,total)
+                    if self.source == nil {
+                        let value = byCount ?? min(0.99,stats.branchProgress)
+                        self.estimate = max(self.estimate ?? 0,value)
+                        self.meter.toolTip = byCount == nil ? "按已完成目录分支估算" : "按已扫描项目数量估算"
+                    } else {
+                        self.estimate = byCount
+                    }
+                    self.detail = "\(stats.files) 个文件   ·   \(stats.folders) 个目录   ·   \(bytes(Int(stats.allocated)))"
+                    self.updateMeters()
+                    if self.source == nil {self.needsDisplay = true}
+                    else {self.footer.status.stringValue = self.detail}
+                }
+            })
+            let result = Result {try scanner.scan(url,limited:restrictScan)}
+            let duration = ProcessInfo.processInfo.systemUptime-started
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.token == id else {return}
+                self.elapsed = String(format:"%.2f 秒",duration)
+                self.job = nil
+                let firstScan = self.source == nil
+                switch result {
+                case .success(let snapshot):
+                    self.clearEffects()
+                    self.panel.tally = Tally()
+                    self.lensPinned = false
+                    self.lastCount = snapshot.stats.visited
+                    self.lastScope = restrictScan
+                    self.timer?.invalidate()
+                    self.departing.removeAll()
+                    self.origins.removeAll()
+                    self.colors.reset(url.path)
+                    self.progress = 1
+                    self.clearFocus()
+                    self.press = nil
+                    let previous = self.root
+                    self.volumeRoot = url.path == "/System/Volumes/Data" || (try? url.resourceValues(forKeys:[.isVolumeKey]).isVolume) == true
+                    self.root = snapshot.root
+                    self.trail.removeAll()
+                    self.parentLists.removeAll()
+                    self.current = self.root
+                    self.divider?.reveal(self.panel)
+                    // reveal checks the previous source. New cells must resolve paths against this scan.
+                    self.source = url
+                    self.panel.usage = UsageLookup()
+                    self.layoutRings()
+                    DispatchQueue.global(qos:.utility).async {withExtendedLifetime(previous) {}}
+                    self.window?.contentView?.layoutSubtreeIfNeeded()
+                    self.showResultTools()
+                    self.status = (restrictScan ? "受限范围 · " : "完整范围 · ") + url.path
+                    self.detail = snapshot.stats.summary + (restrictScan ? "   ·   其中主动跳过 \(snapshot.stats.excluded)" : "")
+                    if CommandLine.arguments.contains("--check") {
+                        print("bulk",snapshot.stats.batches,"fallback",snapshot.stats.fallback)
+                    }
+                case .failure(let error):
+                    self.status = "扫描失败 · " + error.localizedDescription
+                    self.detail = error.localizedDescription
+                }
+                self.syncUI()
+                if firstScan && self.source != nil {self.introduceScan()}
+            }
+        }
+        cancellation = stop
+        job = work
+        DispatchQueue.global(qos:.userInitiated).async(execute:work)
+    }
+    var cancellation:Progress?
+    var press:Node?
+    let colors = BranchColors()
+    var frames = [RingFrame]()
+    var destinations = [ObjectIdentifier:Ink]()
+    var origins = [ObjectIdentifier:RingFrame]()
+    var departing = [RingFrame]()
+    var progress = 1.0, timer:Timer?
+    var anchorInk = Ink(0.76,0.135,177)
+    var anchorStart = Ink(0.76,0.135,177)
+    var displayedAnchor:Ink {anchorStart.mixed(anchorInk,progress)}
+    var track:NSTrackingArea?
+    var w:Double { bounds.width }
+    var h:Double { bounds.height }
+    var center:P { P(x:w/2,y:h/2) }
+    var radius:Double { max(1,min(w,h)/2-26) }
+    var hole:Double { radius*0.307 }
+    var levels:Int { max(1,(sectors.map(\.level).max() ?? 0)+1) }
+    var step:Double { (radius-hole)/Double(levels) }
+    lazy var rankingControl:NSSegmentedControl = {
+        let control = NSSegmentedControl(labels:["当前层级","全部文件"],trackingMode:.selectOne,target:self,action:#selector(changeRanking))
+        control.segmentStyle = .automatic
+        control.segmentDistribution = .fillEqually
+        control.setAccessibilityLabel("空间排行")
+        control.setToolTip("直属文件和文件夹一起排序，文件夹按总占用计算",forSegment:0)
+        control.setToolTip("展开所有子目录，仅按单个文件的磁盘占用排序",forSegment:1)
+        control.selectedSegment = 0
+        control.isHidden = true
+        return control
+    }()
+    private var directoryMode = 0
+    private var groupMode = 0
+    var files:FileRanking?
+    private var levelOffset:CGFloat = 0, fileOffset:CGFloat = 0
+    // Retain lazy rankings only on the current path, so returning to a deep
+    // scroll position never requires loading every preceding row again.
+    private struct ListPosition {
+        let level,file:CGFloat
+        let ranking:FileRanking?
+        let originFile:Node?
+    }
+    private var parentLists:[ObjectIdentifier:ListPosition] = [:]
+    var grouped:Bool {current.groupStart != nil}
+    private var inGroupRoute:Bool {route.contains{$0.groupStart != nil}}
+    var fileMode:Bool {rankingControl.selectedSegment == 1}
+    let rowHeight:Double = 62
+    var rowCount:Int {fileMode ? files?.rows.count ?? 0 : current.children.count}
+    func rankedNode(_ index:Int)->Node? {
+        guard index >= 0,index < rowCount else {return nil}
+        return fileMode ? files?.rows[index] : current.children[index]
+    }
+    override func layout() {
+        super.layout()
+        if source != nil && layoutRadius != radius {
+            rebuildChart()
+            // A resize can reintroduce an outgoing sector during a transition.
+            departing.removeAll {destinations[$0.id] != nil}
+            hover = nil
+            press = nil
+            needsDisplay = true
+        }
+        let span = min(408,w-60)
+        welcome.frame = R(x:round(w/2)-104,y:round(h/2)-209,width:208,height:208)
+        if intro < 1 {
+            meter.frame = R(x:center.x-hole*0.84,y:center.y+21,width:hole*1.68,height:28)
+        } else {meter.frame = R(x:(w-span)/2,y:h/2+88,width:span,height:28)}
+        start.frame = R(x:scanning ? w/2-82 : w/2-174,y:h/2+(scanning ? 130 : 99),width:164,height:42)
+        drive.frame = R(x:w/2+4,y:h/2+99,width:170,height:42)
+        learn.frame = R(x:w/2-115,y:h/2+152,width:230,height:25)
+    }
+    @objc func changeRanking() {
+        clearEffects()
+        if inGroupRoute {groupMode = rankingControl.selectedSegment}
+        else {directoryMode = rankingControl.selectedSegment}
+        let y = panel.scroll.contentView.bounds.minY
+        if fileMode {levelOffset = y} else {fileOffset = y}
+        clearFocus()
+        panel.show(fileMode ? fileOffset : levelOffset)
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let track { removeTrackingArea(track) }
+        track = NSTrackingArea(rect:.zero,options:[.mouseMoved,.mouseEnteredAndExited,.activeInKeyWindow,.inVisibleRect],owner:self)
+        addTrackingArea(track!)
+    }
+    func layoutRings() {
+        let position = parentLists.removeValue(forKey:ObjectIdentifier(current))
+        levelOffset = position?.level ?? 0
+        fileOffset = position?.file ?? 0
+        files = position?.ranking ?? FileRanking(current)
+        rankingControl.selectedSegment = inGroupRoute ? groupMode : directoryMode
+        rankingControl.isHidden = false
+        colors.enter(current)
+        rebuildChart()
+        back.isEnabled = current.parent != nil
+        updateBreadcrumbs()
+        panel.show(fileMode ? fileOffset : levelOffset)
+    }
+    private var layoutRadius = 0.0
+    private func rebuildChart() {
+        window?.contentView?.needsDisplay = true
+        layoutRadius = radius
+        sectors = makeSectors(current,radius:radius)
+        let span = 1/Double(levels)
+        frames = sectors.map { s in
+            RingFrame(node:s.node,a:s.start,b:s.end,inner:Double(s.level)*span,
+                      outer:Double(s.level+1)*span,opacity:s.node.groupStart == nil ? 1 : 0.8,
+                      ink:colors.ink(s.node))
+        }
+        destinations = Dictionary(uniqueKeysWithValues:frames.map{($0.id,$0.ink)})
+        anchorInk = colors.ink(current)
+    }
+    func color(_ n:Node) -> C {
+        if lens {return resolved(ageInk(n))}
+        let key = ObjectIdentifier(n)
+        let ink = destinations[key] ?? colors.ink(n)
+        return resolved(origins[key]?.ink.mixed(ink,progress) ?? ink)
+    }
+    func resolved(_ ink:Ink)->C {
+        var result = ink
+        result.l = dark ? min(0.88,ink.l+0.02) : min(0.79,ink.l-0.07)
+        if !dark {result.a *= 1.04;result.b *= 1.04}
+        return result.color
+    }
+    func displayedRings()->[RingFrame] {
+        let sum = panel.tally
+        let focus = sum.active ? nil : hover
+        if progress == 1 && focus == nil && !sum.hasItems && returnNode == nil {return frames}
+        var result = [RingFrame]()
+        for var old in departing {
+            old.opacity *= 1-progress
+            if old.opacity > 0.002 {result.append(old)}
+        }
+        for var ring in frames {
+            if progress < 1 {
+                if let from = origins[ring.id] {
+                    ring = from.blended(to:ring,by:progress)
+                } else {ring.opacity *= progress}
+            } else if sum.hasItems {
+                if !sum.related(ring.node) {ring.opacity *= 0.22}
+            } else if let focus {
+                if focus === ring.node {
+                    ring.ink.l += dark ? 0.085 : -0.065
+                } else if !focus.contains(ring.node) && !ring.node.contains(focus) {
+                    ring.ink = ring.ink.mixed(Ink(dark ? 0.21 : 0.96,0.006,260),0.53)
+                }
+            } else if let target = returnNode,returnStrength>0 {
+                if ring.node === target || (ring.node.groupStart != nil && ring.node.contains(target)) {
+                    ring.ink.l += (dark ? 0.11 : -0.12)*returnStrength
+                } else {ring.opacity *= 1-0.30*returnStrength}
+            }
+            result.append(ring)
+        }
+        return result
+    }
+    func sectorAt(_ p:P) -> Node? {
+        let dx = p.x-center.x, dy = p.y-center.y
+        let r = hypot(dx,dy)
+        guard r >= hole && r < radius else {return nil}
+        let a = atan2(dx,-dy)/(2 * .pi)
+        let angle = a < 0 ? a+1 : a
+        if progress < 1 {
+            let u = (r-hole)/(radius-hole)
+            return displayedRings().last {
+                $0.opacity > 0.2 && destinations[$0.id] != nil &&
+                $0.a <= angle && angle < $0.b && $0.inner <= u && u < $0.outer
+            }?.node
+        }
+        return sectors.first{$0.hit(angle,Int((r-hole)/step))}?.node
+    }
+    func wedge(_ a:Double,_ b:Double,_ inner:Double,_ outer:Double,_ c:C,_ stroke:Double) {
+        guard outer > inner+0.1, b-a > 0.000001 else {return}
+        let p = NSBezierPath()
+        p.appendArc(withCenter:center,radius:outer,startAngle:a*360-90,endAngle:b*360-90)
+        p.appendArc(withCenter:center,radius:inner,startAngle:b*360-90,endAngle:a*360-90,clockwise:true)
+        p.close()
+        c.setFill()
+        p.fill()
+        guard stroke > 0.01 else {return}
+        bg.withAlphaComponent(min(1,c.alphaComponent*2)).setStroke()
+        p.lineWidth = stroke
+        p.stroke()
+    }
+    func chart() {
+        let sum = panel.tally
+        let focus = sum.active ? nil : hover
+        let widthAvailable = radius-hole
+        for ring in displayedRings() {
+            let inner = hole+ring.inner*widthAvailable
+            let t = min(1,max(0,(intro-0.18-0.42*ring.inner)/0.40))
+            let reveal = 1-pow(1-t,3)
+            let outer = inner+(ring.outer-ring.inner)*widthAvailable*reveal
+            var opacity = ring.opacity*reveal
+            if lens,let focus,!focus.contains(ring.node),!ring.node.contains(focus) {opacity *= 0.42}
+            wedge(ring.a,ring.b,inner,outer,resolved(lens ? ageInk(ring.node) : ring.ink).withAlphaComponent(opacity),
+                  min(2.4,(ring.b-ring.a)*inner*2)*opacity)
+        }
+        let n = focus ?? current
+        let x = center.x-hole+5, y = center.y, width = hole*2-10
+        let size = sum.hasItems ? sum.amount : n.size
+        let age = sum.hasItems ? sum.age : n.age
+        let title = sum.hasItems ? "已选 \(sum.rows.count) 项" : n.name
+        let amount = lens ? (age.unknown == size ? "—" : bytes(age.old)) : sum.hasItems ? bytes(size) : n.amount
+        label(title,R(x:x,y:y-45,width:width,height:24),14,focus == nil ? muted : white,.medium,.center)
+        label(amount,R(x:x,y:y-18,width:width,height:36),min(28,hole*0.265),white,.semibold,.center)
+        if intro < 0.36 {return}
+        let info:String
+        if lens {
+            info = size == 0 || size == age.unknown ? "时间未知" :
+                String(format:"超 1 年 · %.1f%%",Double(age.old)*100/Double(size))
+        } else if sum.hasItems || focus != nil {
+            info = String(format:"%.1f%%",Double(size)*100/Double(max(1,current.size)))
+        } else {info = current === root ? "已统计占用" : "↑  返回上级"}
+        label(info,R(x:x,y:y+21,width:width,height:24),13,focus == nil ? (current === root ? muted : oklch(dark ? 0.78 : 0.45,0.12,displayedAnchor.hue)) : accent,.medium,.center)
+    }
+    override func draw(_ dirtyRect:R) {
+        if source == nil {
+            let pt = P(x:w/2,y:h/2-95)
+            label(scanning ? "正在分析空间占用" : "查看磁盘空间分布",R(x:0,y:pt.y+96,width:w,height:42),26,white,.semibold,.center)
+            let hint = limited ? "受限扫描会跳过部分敏感目录，统计结果可能偏小。" : "完整扫描可能触发系统提示，请先设置完全磁盘访问权限。"
+            label(scanning ? detail : hint,R(x:0,y:pt.y+144,width:w,height:28),15,muted,.regular,.center)
+            return
+        }
+        chart()
+    }
+    func clearFocus() {inspector.dismiss(); hover = nil; needsDisplay = true}
+    func go(_ n:Node?,originFile:Node? = nil) {
+        guard let n,n.folder || n.groupStart != nil else {return}
+        if n.groupStart != nil, divider?.shown == false {divider?.setShown(true,animated:false)}
+        guard n !== current else {return}
+        clearEffects()
+        if panel.tally.active {panel.setSum(false)}
+        let previous = route
+        var returning:Node?
+        if let i = previous.firstIndex(where:{$0 === n}) {
+            returning = parentLists[ObjectIdentifier(n)]?.originFile ?? previous[i+1]
+            trail = Array(previous[...i])
+        } else if current.contains(n) {
+            let owner = grouped ? current.parent : current
+            trail = previous + n.path.dropFirst(owner?.path.count ?? 0)
+        } else {trail = n.path}
+        let ancestors = Set(trail.dropLast().map(ObjectIdentifier.init))
+        parentLists = parentLists.filter{ancestors.contains($0.key)}
+        if ancestors.contains(ObjectIdentifier(current)) {
+            let y = panel.scroll.contentView.bounds.minY
+            parentLists[ObjectIdentifier(current)] = ListPosition(level:fileMode ? levelOffset : y,
+                file:fileMode ? y : fileOffset,ranking:files,originFile:originFile)
+        }
+        let startFrame = displayedRings()
+        anchorStart = startFrame.first{$0.node === n}?.ink ?? displayedAnchor
+        clearFocus()
+        timer?.invalidate()
+        current = n
+        layoutRings()
+        origins = Dictionary(uniqueKeysWithValues:startFrame.map{($0.id,$0)})
+        // Newly revealed members fan out from their share of the clicked wedge.
+        if n.groupStart != nil,let from = origins[ObjectIdentifier(n)] {
+            for ring in frames where origins[ring.id] == nil {
+                origins[ring.id] = RingFrame(node:ring.node,
+                    a:from.a + ring.a*(from.b-from.a),b:from.a + ring.b*(from.b-from.a),
+                    inner:from.inner,outer:from.outer,opacity:0,ink:from.ink)
+            }
+        }
+        departing = startFrame.filter {destinations[$0.id] == nil}
+        let start = CACurrentMediaTime()
+        progress = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
+        if let returning {flashReturn(returning)}
+        if progress == 1 {departing.removeAll(); origins.removeAll(); return}
+        timer = Timer.scheduledTimer(timeInterval:1/120,target:self,selector:#selector(tick(_:)),userInfo:start,repeats:true)
+    }
+    @objc func tick(_ clock:Timer) {
+        let f = min(1,(CACurrentMediaTime()-(clock.userInfo as! Double))/0.36)
+        progress = f*f*(3-2*f)
+        window?.contentView?.needsDisplay = true
+        panel.retint()
+        needsDisplay = true
+        if f >= 1 {clock.invalidate(); departing.removeAll(); origins.removeAll()}
+    }
+    func point(_ e:NSEvent)->P {convert(e.locationInWindow,from:nil)}
+    override func mouseMoved(with e:NSEvent) {
+        guard progress == 1,intro == 1 else {return}
+        hover = sectorAt(point(e))
+        needsDisplay = true
+    }
+    override func mouseExited(with e:NSEvent) {clearFocus()}
+    override func mouseDown(with e:NSEvent) {
+        finishIntro()
+        window?.makeFirstResponder(self)
+        press = sectorAt(point(e))
+    }
+    override func mouseUp(with e:NSEvent) {
+        let p = point(e)
+        defer {press = nil; needsDisplay = true}
+        if hypot(p.x-center.x,p.y-center.y)<hole {up()}
+        else if let n = press {
+            if n.groupStart != nil || n.folder {go(n)}
+            else {hover = n}
+        } else {clearFocus()}
+    }
+    override func keyDown(with e:NSEvent) {
+        switch e.keyCode {
+        case 53: if scanning {cancelScan()} else {clearFocus()}
+        case 125,126:
+            if let divider,source != nil {
+                if !divider.shown {divider.setShown(true,animated:false)}
+                window?.makeFirstResponder(panel.rows)
+                panel.rows.keyDown(with:e)
+            }
+        case 123:up()
+        case 36,124:go(hover)
+        default:super.keyDown(with:e)
+        }
+    }
+}
+
+final class Delegate:NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool {true}
+}
+let delegate = Delegate()
+let app = NSApplication.shared
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+
+let menu = NSMenu()
+let item = menu.addItem(withTitle:"Orbit",action:nil,keyEquivalent:"")
+item.submenu = NSMenu()
+item.submenu?.addItem(withTitle:"关于 Orbit",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+item.submenu?.addItem(withTitle:"退出 Orbit",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+let styles = AppearanceMenu(title:"外观")
+styles.configure()
+let styleMenu = menu.addItem(withTitle:"外观",action:nil,keyEquivalent:"")
+styleMenu.submenu = styles
+app.mainMenu = menu
+let frame = R(x:0,y:0,width:1080,height:802)
+let window = OrbitWindow(contentRect:frame,styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
+let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+window.title = "Orbit"
+window.titleVisibility = .hidden
+window.titlebarAppearsTransparent = true
+window.titlebarSeparatorStyle = .none
+window.backgroundColor = bg
+let view = MapView(frame:frame)
+window.map = view
+view.prepare()
+let actionsItem = NSMenuItem(title:"操作",action:nil,keyEquivalent:"")
+menu.insertItem(actionsItem,at:1)
+actionsItem.submenu = view.panel.actions()
+let shell = NSViewController()
+final class CanvasBackground:NSView {
+    weak var map:MapView?
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+    @objc func refreshTint() {needsDisplay = true}
+    override func draw(_ dirtyRect:NSRect) {
+        box(dirtyRect,bg)
+        guard let map,!NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency else {return}
+        let center = convert(map.center,from:map)
+        let tint = oklch(0.71,0.16,map.displayedAnchor.hue)
+        let glow = NSGradient(starting:tint.withAlphaComponent(map.dark ? 0.055 : 0.035),ending:tint.withAlphaComponent(0))
+        glow?.draw(fromCenter:center,radius:0,toCenter:center,radius:max(map.radius*1.35,bounds.height*0.65),options:[])
+    }
+}
+let canvas = CanvasBackground(frame:frame)
+canvas.map = view
+shell.view = canvas
+NSWorkspace.shared.notificationCenter.addObserver(canvas,selector:#selector(CanvasBackground.refreshTint),
+    name:NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,object:nil)
+let body = OrbitSplit(frame:frame)
+body.prepare(view)
+view.divider = body
+let footer = view.footer
+for part in [body,footer] {
+    shell.view.addSubview(part)
+    part.translatesAutoresizingMaskIntoConstraints = false
+    part.leadingAnchor.constraint(equalTo:shell.view.leadingAnchor).isActive = true
+    part.trailingAnchor.constraint(equalTo:shell.view.trailingAnchor).isActive = true
+}
+NSLayoutConstraint.activate([
+    body.topAnchor.constraint(equalTo:shell.view.safeAreaLayoutGuide.topAnchor),
+    body.bottomAnchor.constraint(equalTo:footer.topAnchor),
+    footer.bottomAnchor.constraint(equalTo:shell.view.bottomAnchor),
+    footer.heightAnchor.constraint(equalToConstant:40)
+])
+window.contentViewController = shell
+let toolbar = NSToolbar(identifier:"Orbit.Main")
+toolbar.delegate = view
+toolbar.displayMode = .iconOnly
+toolbar.allowsUserCustomization = false
+window.toolbarStyle = .unified
+window.toolbar = toolbar
+// Only the background extends behind the toolbar. Preserve the usable canvas size.
+let chromeHeight = canvas.bounds.height-window.contentLayoutRect.height
+window.contentMinSize = NSSize(width:900,height:670+chromeHeight)
+window.setContentSize(NSSize(width:frame.width,height:frame.height+chromeHeight))
+NotificationCenter.default.addObserver(view,selector:#selector(MapView.resizePath),name:NSWindow.didResizeNotification,object:window)
+window.makeFirstResponder(view)
+window.acceptsMouseMovedEvents = true
+window.center()
+let openItem = NSMenuItem(title:"选择文件夹…",action:#selector(MapView.choose),keyEquivalent:"o")
+openItem.target = view
+item.submenu?.insertItem(openItem,at:0)
+let reload = NSMenuItem(title:"重新扫描",action:#selector(MapView.refresh),keyEquivalent:"r")
+reload.target = view
+item.submenu?.insertItem(reload,at:1)
+let permissionItem = NSMenuItem(title:"扫描范围与权限…",action:#selector(MapView.permissions),keyEquivalent:",")
+permissionItem.target = view
+item.submenu?.insertItem(permissionItem,at:2)
+let toggleMenu = styles.addItem(withTitle:"显示或隐藏排行",action:#selector(MapView.toggleRanking),keyEquivalent:"\\")
+toggleMenu.target = view
+if CommandLine.arguments.contains("--check") {
+    // A failed UI regression is a test result, not an application crash.
+    func expect(_ condition:@autoclosure ()->Bool,line:Int = #line) {
+        guard condition() else {
+            print("界面检查未通过 main.swift 第 \(line) 行")
+            exit(1)
+        }
+    }
+    let url = URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
+    func verifyHome() {
+        canvas.layoutSubtreeIfNeeded()
+        expect(!view.welcome.isHidden && view.welcome.hitTest(view.welcome.frame.origin) == nil)
+        expect(view.welcome.frame.maxY < view.start.frame.minY)
+        expect(window.styleMask.contains(.fullSizeContentView))
+        expect(window.titlebarAppearsTransparent && window.titlebarSeparatorStyle == .none)
+        expect(canvas.bounds.height > body.frame.maxY)
+        expect(abs(body.frame.maxY-window.contentLayoutRect.maxY) < 1)
+        expect(!toolbar.items.contains{$0 === view.back || $0.view === view.pathBar || $0 === view.reloadButton || $0 === view.toggle})
+    }
+    verifyHome()
+    let leaf = Node("当前目录",[])
+    view.root = Node("启动磁盘 · 数据卷",[Node("Users",[Node("demo",[leaf])])])
+    view.current = leaf
+    view.updateBreadcrumbs()
+    expect(view.pathBar.titles == ["启动磁盘 · 数据卷","Users","demo","当前目录"])
+    expect(view.pathBar.icon?.size == NSSize(width:16,height:16))
+    view.current = view.root
+    view.updateBreadcrumbs()
+    let original = view.modes.selectedSegment
+    expect(toolbar.items.contains{$0.view === view.modes})
+    view.modes.selectedSegment = 1-original
+    view.selectScanScope()
+    expect(view.limited == (original == 1))
+    view.modes.selectedSegment = original
+    view.selectScanScope()
+    expect(ScanEstimate.fraction(50,100) == 0.5 && ScanEstimate.fraction(125,100) == 0.99)
+    expect(ScanEstimate.fraction(0,nil) == nil)
+    view.welcome.play(reduceMotion:true)
+    expect(view.welcome.progress == 1)
+    view.welcome.play(reduceMotion:false)
+    expect(view.welcome.progress == 0)
+    view.start(url)
+    expect(view.welcome.progress == 1)
+    expect(!view.modes.isEnabled && !view.meter.isHidden && view.footer.meter.isHidden)
+    expect(view.meter.percent == 0)
+    view.cancelScan()
+    expect(view.modes.isEnabled)
+    expect(!view.scanning && view.source == nil && view.meter.isHidden)
+    verifyHome()
+    expect(view.welcome.progress == 1)
+    view.start(url)
+    while view.scanning {RunLoop.current.run(until:Date().addingTimeInterval(0.03))}
+    expect(view.welcome.isHidden)
+    print("启动插图、减少动态效果、立即扫描、取消及扫描结果接管通过")
+    expect(view.source == url && view.root.size > 0)
+    expect(body.shown && !view.panel.isHidden)
+    expect(view.estimate == 0.99)
+    if view.intro < 1 {
+        expect(view.meter.percent == 100)
+        RunLoop.current.run(until:Date().addingTimeInterval(0.47))
+    }
+    expect(view.intro == 1 && view.panel.alphaValue == 1)
+    print("首次扫描、100% 确定进度和逐层展开通过")
+    expect(toolbar.items.map(\.itemIdentifier) == view.toolbarDefaultItemIdentifiers(toolbar))
+    expect(toolbar.items.first?.view === view.pathBar && toolbar.items.first?.isBordered == false)
+    expect(!toolbar.items.contains{$0 === view.back})
+    expect(view.pathBar.titles.last == view.root.name)
+    expect(view.meter.isHidden && view.footer.meter.isHidden)
+    let originalTree = view.root
+    view.refresh()
+    expect(!view.footer.meter.isHidden && !view.footer.meter.bar.isIndeterminate)
+    view.cancelScan()
+    expect(view.footer.meter.isHidden && view.root === originalTree)
+    view.refresh()
+    while view.scanning {RunLoop.current.run(until:Date().addingTimeInterval(0.03))}
+    expect(view.footer.meter.isHidden && view.root !== originalTree)
+    print("首页、取消、重新扫描、进度估算与结果页导航通过")
+    func render() -> NSBitmapImageRep {
+        let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
+        view.cacheDisplay(in:view.bounds,to:bitmap)
+        return bitmap
+    }
+    shell.view.layoutSubtreeIfNeeded()
+    let beforeWidth = view.panel.frame.width
+    let dragWidth = min(540,beforeWidth+80)
+    let grip = body.grip
+    func dragEvent(_ kind:NSEvent.EventType,_ x:Double)->NSEvent {
+        NSEvent.mouseEvent(with:kind,location:P(x:x,y:320),modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    }
+    grip.mouseDown(with:dragEvent(.leftMouseDown,680))
+    grip.mouseDragged(with:dragEvent(.leftMouseDragged,720))
+    expect(grip.cancelDrag() && abs(view.panel.frame.width-beforeWidth)<1)
+    grip.mouseUp(with:dragEvent(.leftMouseUp,720))
+    expect(abs(view.panel.frame.width-beforeWidth)<1)
+    grip.mouseDown(with:dragEvent(.leftMouseDown,680))
+    grip.mouseDragged(with:dragEvent(.leftMouseDragged,600))
+    grip.mouseUp(with:dragEvent(.leftMouseUp,600))
+    expect(abs(view.panel.frame.width-dragWidth)<1)
+    print("拖动宽度",beforeWidth,view.panel.frame.width)
+    body.setShown(false,animated:false)
+    expect(view.panel.isHidden && view.frame.width == body.bounds.width)
+    body.setShown(true,animated:false)
+    body.resizePanel(beforeWidth)
+    expect(!view.panel.isHidden && view.panel.rows.numberOfRows == view.rowCount)
+    expect(bytes(0) == "0 KB")
+    func checkActivity(_ cell:RankCell) {
+        guard let node = cell.node else {exit(1)}
+        expect(cell.time.frame.minX >= cell.subtitle.frame.maxX)
+        expect(cell.time.frame.maxY < cell.meter.frame.minY)
+        expect(abs(cell.time.frame.maxX-cell.amount.frame.maxX)<0.5)
+        expect(!cell.subtitle.stringValue.isEmpty)
+        expect(view.panel.summary.frame.maxX < view.panel.timeMenu.frame.minX)
+        guard node.note == nil else {return}
+        let panel = view.panel
+        let previous = panel.scroll.contentView.bounds.minY
+        for metric in [ActivityMetric.used,.accessed,.content,.modified] {
+            panel.timeMenu.selectItem(withTitle:metric.rawValue)
+            panel.changeMetric()
+            expect(panel.metric == metric && cell.node === node && panel.scroll.contentView.bounds.minY == previous)
+            switch metric {
+            case .modified:expect(cell.time.stringValue == ActivityDate.age(node.modified))
+            case .accessed:expect(cell.time.stringValue == ActivityDate.age(node.accessed))
+            case .used:expect(!cell.time.stringValue.isEmpty)
+            case .content:expect(cell.time.stringValue.hasPrefix(ActivityDate.age(node.latestFile)))
+            }
+        }
+        expect(cell.inspectionLines.contains{$0.hasPrefix("最近使用")})
+        let widest = ("11个月前*" as NSString).size(withAttributes:[.font:cell.time.font!]).width
+        expect(cell.time.frame.width >= widest+4)
+    }
+    for width:CGFloat in [310,387,540,beforeWidth] {
+        body.resizePanel(width)
+        shell.view.layoutSubtreeIfNeeded()
+        let panel = view.panel
+        expect(panel.rows.effectiveStyle == .inset)
+        guard let cell = panel.rows.view(atColumn:0,row:0,makeIfNecessary:true) as? RankCell else {exit(1)}
+        cell.layoutSubtreeIfNeeded()
+        checkActivity(cell)
+        let name = cell.convert(cell.name.frame,to:panel)
+        let amount = cell.convert(cell.amount.frame,to:panel)
+        let meter = cell.convert(cell.meter.frame,to:panel)
+        expect(abs(name.minX-panel.heading.frame.minX)<0.5)
+        expect(abs(amount.maxX-panel.total.frame.maxX)<0.5)
+        expect(abs(meter.minX-name.minX-2)<0.5 && abs(meter.maxX-amount.maxX+2)<0.5)
+        expect(abs(cell.convert(cell.arrow.frame,to:panel).midX-panel.folderButton.frame.midX)<0.5)
+    }
+    print("面板宽度 310、387、540 点的标题、容量、占用条和操作列对齐通过")
+    let ranking = view.panel
+    let scratch = NSPasteboard.withUniqueName()
+    ranking.copy("Orbit",name:true,to:scratch)
+    expect(scratch.string(forType:.string)=="Orbit" && footer.message.stringValue == "已复制名称")
+    ranking.copy(url.path,name:false,to:scratch)
+    expect(scratch.string(forType:.string)==url.path && footer.message.stringValue == "已复制路径")
+    scratch.releaseGlobally()
+    ranking.rows.inspect(0)
+    expect(!view.inspector.visible)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.39))
+    expect(view.inspector.visible && view.bounds.contains(view.inspector.frame))
+    if view.rowCount>1 {
+        ranking.rows.inspect(1)
+        expect(view.inspector.item === view.rankedNode(1) && view.inspector.visible)
+    }
+    view.clearFocus()
+    expect(!view.inspector.visible)
+    let last = min(4,view.rowCount-1)
+    ranking.toggleSum()
+    ranking.beginRange(0,extend:false)
+    ranking.dragRange(last)
+    let expected = (0...last).reduce(0){$0+view.rankedNode($1)!.size}
+    expect(ranking.tally.amount == expected)
+    ranking.dragRange(0)
+    expect(ranking.tally.rows == IndexSet(integer:0))
+    ranking.endDrag(cancel:true)
+    expect(!ranking.tally.hasItems && ranking.tally.amount == 0)
+    ranking.toggleRow(0)
+    ranking.beginRange(last,extend:true)
+    ranking.endDrag(cancel:false)
+    expect(ranking.tally.amount == expected)
+    let boundsBefore = view.frames
+    view.optionHeld = true
+    _ = render()
+    expect(view.lens && view.frames.count == boundsBefore.count)
+    expect(zip(view.frames,boundsBefore).allSatisfy{$0.a == $1.a && $0.b == $1.b && $0.node === $1.node})
+    view.optionHeld = false
+    ranking.toggleSum()
+    expect(!view.lens && !ranking.tally.active)
+    ranking.toggleSum()
+    let table = ranking.rows
+    func selectEvent(_ kind:NSEvent.EventType,_ row:Int)->NSEvent {
+        let at = table.convert(P(x:24,y:table.rect(ofRow:row).midY),to:nil)
+        return NSEvent.mouseEvent(with:kind,location:at,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    }
+    table.mouseDown(with:selectEvent(.leftMouseDown,0))
+    table.mouseDragged(with:selectEvent(.leftMouseDragged,last))
+    table.mouseUp(with:selectEvent(.leftMouseUp,last))
+    expect(ranking.tally.amount == expected && ranking.tally.gesture == nil)
+    expect(ranking.cancelSelection())
+    print("延时卡片、相邻预览、连续拖选、回退、范围合计、时间透视与几何不变通过")
+    for mode in [1,2,0] {
+        styles.apply(mode)
+        shell.view.layoutSubtreeIfNeeded()
+        let snap = shell.view.bitmapImageRepForCachingDisplay(in:shell.view.bounds)!
+        shell.view.cacheDisplay(in:shell.view.bounds,to:snap)
+        if mode != 0 {expect(view.dark == (mode == 2))}
+        expect(snap.pixelsWide > 0)
+    }
+    _ = render()
+    let s = view.sectors.first{$0.level == 0 && $0.node.folder}!
+    let theta = (s.start+s.end)*Double.pi
+    let r = view.hole+view.step/2
+    let p = P(x:view.center.x+r*sin(theta),y:view.center.y-r*cos(theta))
+    func event(_ kind:NSEvent.EventType,_ p:P) -> NSEvent {
+        NSEvent.mouseEvent(with:kind,location:view.convert(p,to:nil),modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    }
+    func click(_ p:P) {
+        view.mouseDown(with:event(.leftMouseDown,p))
+        view.mouseUp(with:event(.leftMouseUp,p))
+    }
+    expect(view.rowCount == view.root.children.count)
+    expect((0..<min(100,view.rowCount)).allSatisfy{view.rankedNode($0) === view.root.children[$0]})
+    view.rankingControl.selectedSegment = 1
+    view.changeRanking()
+    shell.view.layoutSubtreeIfNeeded()
+    _ = render()
+    let ranked = FileRanking(view.root)
+    ranked.load(10000)
+    func flat(_ n:Node)->[Int] {
+        n.children.flatMap { item -> [Int] in
+            if item.folder {return flat(item)}
+            return item.note == nil && item.size > 0 ? [item.size] : []
+        }
+    }
+    expect(view.rowCount > 0 && view.rankedNode(0)?.folder == false)
+    if let cell = view.panel.rows.view(atColumn:0,row:0,makeIfNecessary:true) as? RankCell {
+        cell.layoutSubtreeIfNeeded()
+        checkActivity(cell)
+    } else {exit(1)}
+    print("当前层级和全部文件的时间、路径及窄面板布局通过")
+    if ranked.finished && view.root.children.count < 500 {expect(ranked.rows.map(\.size) == flat(view.root).sorted(by:>))}
+    if ranked.finished && view.root.children.count > 1 && view.root.children.count < 500 {
+        let rest = view.root.group(start:1,total:view.root.size-view.root.children[0].size)
+        let subset = FileRanking(rest)
+        while !subset.finished {subset.load(subset.rows.count+1000)}
+        expect(subset.rows.map(\.size) == flat(rest).sorted(by:>))
+        expect(subset.rows.allSatisfy{rest.contains($0)})
+        print("分组文件排行与递归遍历结果一致",subset.rows.count)
+    }
+    print("排行通过",ranked.rows.count,"个非零占用文件")
+    view.rankingControl.selectedSegment = 0
+    view.changeRanking()
+    _ = render()
+    let home = view.frames
+    expect(home.allSatisfy{view.color($0.node) == view.resolved($0.ink)})
+    view.mouseMoved(with:event(.mouseMoved,p))
+    expect(view.hover === s.node && view.current === view.root)
+    click(p)
+    expect(view.current === s.node)
+    _ = render()
+    expect((0..<min(20,view.rowCount)).allSatisfy{view.rankedNode($0)?.parent === s.node})
+    view.rankingControl.selectedSegment = 1
+    view.changeRanking()
+    _ = render()
+    expect((0..<min(20,view.rowCount)).allSatisfy{s.node.contains(view.rankedNode($0)!)})
+    if view.progress < 1 {
+        view.progress = 0.45
+        let midway = view.displayedRings()
+        _ = render()
+        view.go(view.root)
+        let reversed = view.displayedRings()
+        for ring in midway where ring.opacity > 0.01 {
+            let next = reversed.first{$0.node === ring.node}!
+            expect(next.ink.distance(ring.ink)<1e-8 && next.inner == ring.inner && next.a == ring.a && next.opacity == ring.opacity)
+        }
+        view.go(s.node)
+    }
+    RunLoop.current.run(until:Date().addingTimeInterval(0.43))
+    _ = render()
+    click(view.center)
+    expect(view.current === view.root)
+    expect(view.returnNode === s.node)
+    expect(home.allSatisfy{view.destinations[$0.id] == $0.ink})
+    print("通过：原生分段、扫描锁定、取消、图表列表同色、悬停、下钻、中断反向和返回复色",version,view.elapsed,view.detail,view.root.size)
+    let small = Node("尾部目录",[Node("内部文件",9)])
+    view.root = Node("模拟目录",(1...12).map{Node("文件"+String($0),100+$0)}+[small,Node("单文件",8)])
+    view.current = view.root
+    view.colors.reset("fixture")
+    view.layoutRings()
+    view.progress = 1
+    let group = view.sectors.last!
+    expect(group.node.groupStart == 12 && group.node.size == 17)
+    let angle = (group.start+group.end)*Double.pi
+    let mid = view.hole+view.step/2
+    click(P(x:view.center.x+mid*sin(angle),y:view.center.y-mid*cos(angle)))
+    expect(view.grouped && view.rowCount == 2 && view.rankedNode(0) === small)
+    expect(view.rankedNode(1)?.name == "单文件" && view.route.count == 2)
+    expect(!view.rankingControl.isHidden && !view.fileMode)
+    expect(view.sectors.first?.node === small && small.parent === view.root)
+    _ = render()
+    view.panel.open(0)
+    expect(view.current === small && view.route.count == 3 && view.rowCount == 1 && !view.fileMode)
+    view.up()
+    expect(view.current === group.node)
+    view.up()
+    expect(view.current === view.root && view.fileMode)
+    view.rankingControl.selectedSegment = 0
+    view.changeRanking()
+    expect(view.rowCount == 14 && view.rankedNode(12) === small)
+    view.panel.open(12)
+    expect(view.rowCount == 1 && view.rankedNode(0)?.name == "内部文件")
+    view.panel.open(0)
+    expect(view.current === small && view.hover === small.children[0])
+    shell.view.layoutSubtreeIfNeeded()
+    view.pathBar.layoutSubtreeIfNeeded()
+    let link = view.pathBar.subviews.compactMap{$0 as? NSButton}.first!
+    link.performClick(nil)
+    expect(view.current === view.root && view.rowCount == 14)
+    expect(view.diskURL(small.children[0])?.path == url.appendingPathComponent("尾部目录/内部文件").path)
+    expect(view.diskURL(group.node) == nil && view.diskURL(originalTree) == nil)
+    let longList = Node("长列表",(0..<80).map {Node("目录 #"+String($0),[Node("file",100+$0)])})
+    view.root = longList
+    view.current = longList
+    view.layoutRings()
+    shell.view.layoutSubtreeIfNeeded()
+    let panel = view.panel
+    panel.rows.scrollRowToVisible(60)
+    let saved = panel.scroll.contentView.bounds.minY
+    expect(saved > 0 && !panel.upButton.isEnabled)
+    let target = longList.children[60]
+    let actions = panel.actions(for:target)
+    expect(actions.items.contains{$0.title == "在 Finder 中显示" && $0.representedObject as? Node === target})
+    expect(view.diskURL(target)?.lastPathComponent == target.name)
+    panel.open(60)
+    expect(panel.upButton.isEnabled && view.current === target)
+    panel.upButton.performClick(nil)
+    print("返回目录",view.current.name,"原位置",saved,"返回后",panel.scroll.contentView.bounds.minY,"列表高度",panel.rows.frame.height,"行数",panel.rows.numberOfRows)
+    expect(view.current === longList && abs(panel.scroll.contentView.bounds.minY-saved)<1)
+    print("操作菜单、真实路径、虚拟分组、旧扫描隔离、面板返回与位置恢复通过")
+    print("混合层级、纯文件层级、文件定位和路径按钮通过")
+    print("合并扇区点击、文件与目录混排、原路径、连续下钻返回和排行模式恢复通过")
+    let deepest = Node("Documents",[Node("sample",10000)])
+    let parent = Node("work",[deepest])
+    let chain = (1...8).reversed().reduce(parent) { Node("Archive directory number \($1)",[$0]) }
+    view.root = Node("启动磁盘 · 数据卷",[chain])
+    view.current = view.root
+    view.layoutRings()
+    view.go(deepest)
+    for width:CGFloat in [1080,900,1440,900] {
+        window.setContentSize(NSSize(width:width,height:740))
+        view.resizePath()
+        canvas.superview?.layoutSubtreeIfNeeded()
+        view.pathBar.layoutSubtreeIfNeeded()
+        expect(abs(body.frame.maxY-window.contentLayoutRect.maxY)<1)
+        expect(view.panel.convert(view.panel.bounds,to:nil).maxY <= body.frame.maxY)
+        expect(toolbar.items.first === view.back && view.back.isEnabled && view.back.isBordered)
+        expect(toolbar.items.filter{$0 === view.back}.count == 1)
+        expect(toolbar.items[1].view === view.pathBar && !toolbar.items[1].isBordered)
+        let path = view.pathBar
+        let links = path.subviews.compactMap{$0 as? NSButton}.filter{!($0 is NSPopUpButton)}
+        expect(links.contains{$0.title == parent.name})
+        expect(path.subviews.allSatisfy{path.bounds.contains($0.frame)})
+        let hidden = path.subviews.compactMap{$0 as? NSPopUpButton}.first
+        expect(hidden != nil)
+        let indices = links.map(\.tag) + (hidden?.itemArray.dropFirst().map(\.tag) ?? [])
+        expect(indices.sorted() == Array(0..<(view.route.count-1)))
+    }
+    let pathMenu = view.pathBar.subviews.compactMap{$0 as? NSPopUpButton}.first!
+    let ancestor = pathMenu.item(at:1)!
+    let destination = view.route[ancestor.tag]
+    pathMenu.menu?.performActionForItem(at:1)
+    expect(view.current === destination)
+    view.go(view.root)
+    expect(!toolbar.items.contains{$0 === view.back})
+    expect(view.pathBar.titles == [view.root.name])
+    print("全窗口背景、工具栏安全区域、独立返回键、深路径折叠与菜单跳转通过")
+    exit(0)
+}
+if let i = CommandLine.arguments.firstIndex(of:"--scan"),i+1 < CommandLine.arguments.count {
+    view.start(URL(fileURLWithPath:CommandLine.arguments[i+1]))
+}
+if view.source == nil && !view.scanning {view.welcome.play(reduceMotion:view.reduceMotion)}
+window.makeKeyAndOrderFront(nil)
+app.activate(ignoringOtherApps:true)
+app.run()
