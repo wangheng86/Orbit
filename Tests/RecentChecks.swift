@@ -32,7 +32,7 @@ import CoreServices
         func project(_ mode:RecentMode,_ days:Int,_ minimum:Int = 0)->Node {
             var result = OrbitEntry()
             let owner = orbit_project(index,mode.rawValue,Int32(days),Int64(minimum),storage.cutoff,nil,nil,&result)!
-            return Node(result,Storage(owner,cutoff:storage.cutoff,original:storage,countsEvents:mode == .busy),root.name)
+            return Node(result,Storage(owner,cutoff:storage.cutoff,original:storage,countsEvents:mode == .busy,smallGroups:mode == .small),root.name)
         }
         precondition(project(.added,30).size == a.size)
         precondition(project(.changed,1).size == a.size)
@@ -45,25 +45,67 @@ import CoreServices
         rank.load(10)
         precondition(busy.amount == "7 次" && rank.rows.map(\.size) == [4,3])
         precondition(rank.rows.first?.parent?.name == folder.name)
-        precondition(rank.rows.allSatisfy{$0.directEvents && !$0.canQueryUsage})
+        precondition(rank.rows.allSatisfy{$0.summaryRow && !$0.canQueryUsage})
         precondition(busy.correspondingFolder([folder]) === rank.rows.first?.parent)
         precondition(root.children.first{$0.name == a.name} === a && !root.countsEvents)
         print("事件范围、文件身份、去重、删除、门槛和目录排行通过")
 
-        let filter = RecentFilter(mode:.added,days:7)
+        precondition(project(.busy,30,1_000_000).size == 0)
+        let small = project(.small,30,1)
+        let groups = FileRanking(small)
+        groups.load(10000)
+        func files(_ node:Node)->[Node] {
+            if node.folder {return node.children.flatMap(files)}
+            return node.note == nil && node.entry.dataless == 0 && node.size>0 ? [node] : []
+        }
+        let leaves = files(root)
+        let tiny = leaves.filter{$0.size<1_000_000}
+        precondition(small.smallCount == tiny.count && small.size == tiny.map(\.size).reduce(0,+))
+        precondition(groups.rows.allSatisfy{$0.summaryRow && $0.smallCount>0 && !$0.canQueryUsage})
+        precondition(groups.rows.map(\.smallCount).reduce(0,+) == small.smallCount)
+        precondition(project(.small,30,tiny.count).size == small.size)
+        precondition(project(.small,30,tiny.count+1).size == 0)
+        precondition(project(.small,30,2).size<=small.size)
+        print("小文件分组、子目录上推、数量门槛与不重复合计通过")
+
+        let filter = RecentFilter(mode:.added)
+        precondition(filter.minimum == 1_000_000 && filter.days == 7 && !filter.needsLog)
+        precondition(RecentFilter(mode:.changed).days == 30 && RecentFilter(mode:.changed).minimum == 100_000_000)
+        precondition(RecentFilter(mode:.busy).needsLog && RecentFilter(mode:.busy).minimum == 1_000_000)
+        precondition(!RecentFilter(mode:.small).needsLog)
         let cancelled = Operation()
         cancelled.cancel()
-        // Deliberately mismatch the scope so the history is unavailable.
         let fallback = RecentJournal(root:root,url:url.appendingPathComponent("AppIcon"))!
         precondition(fallback.query(filter,task:cancelled) == nil)
-        var preview:Node?
-        let result = fallback.query(filter,task:Operation(),preview:{preview = $0})!
-        precondition(result.notice != nil && result.root.size == preview?.size)
-        let empty = fallback.query(RecentFilter(mode:.busy,days:7),task:Operation())!
+        for mode in [RecentMode.added,.changed] {
+            for minimum:Int64 in [0,1_000_000,100_000_000] {
+                let f = RecentFilter(mode:mode,minimum:minimum)
+                let end = fallback.asOf
+                let start = Calendar.current.date(byAdding:.day,value:-f.days,to:end)!
+                func within(_ time:Date?) -> Bool {
+                    guard let time else {return false}
+                    return floor(start.timeIntervalSince1970)<=time.timeIntervalSince1970 && time<=end
+                }
+                let expected = leaves.filter{$0.size>=minimum && (within($0.created) || (mode == .changed && within($0.modified)))}
+                let result = fallback.query(f,task:Operation(),update:{_ in fatalError("普通筛选不应读取日志")})!
+                precondition(result.notice == nil && result.root.size == expected.map(\.size).reduce(0,+))
+                var checked = f
+                checked.verify = true
+                let noLog = fallback.query(checked,task:Operation())!
+                precondition(noLog.notice != nil && result.root.size == noLog.root.size)
+            }
+        }
+        let empty = fallback.query(RecentFilter(mode:.busy),task:Operation())!
         precondition(empty.notice != nil && empty.root.size == 0)
         let journal = RecentJournal(root:root,url:url)!
-        let live = journal.query(RecentFilter(mode:.added,days:1),task:Operation())!
-        precondition(live.root.size <= root.size)
-        print("取消、预览、日志不可用与只读事件查询通过",live.notice ?? "")
+        let live = journal.query(RecentFilter(mode:.busy,days:1),task:Operation())!
+        let all = journal.query(RecentFilter(mode:.busy,days:1,minimum:0),task:Operation(),update:{
+            _ in fatalError("已有同一时间范围内的目录汇总")
+        })!
+        precondition(live.root.size<=all.root.size)
+        let quick = journal.query(filter,task:Operation())!
+        let checked = journal.query(RecentFilter(mode:.added,verify:true),task:Operation())!
+        precondition(quick.root.size<=checked.root.size && checked.root.size<=root.size)
+        print("时间筛选、大小过滤、取消、核对降级、目录缓存与只读事件查询通过")
     }
 }

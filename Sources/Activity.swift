@@ -91,9 +91,15 @@ extension Node {
     func inspection(path:String,total:Int,usage:String)->[String] {
         if let note {return [name,path,note]}
         let share = Double(size)/Double(max(1,total))*100
+        if smallGroups {
+            let title = summaryRow ? parent?.name ?? name : name
+            let count = groupStart == nil ? smallCount.formatted()+" 个文件" : "合并目录"
+            return [title,path,"小文件占用\t"+formatted(size)+" · "+String(format:"%.2f%%",share),
+                    count+" · 单个占用小于 1 MB",summaryRow ? "不含已单独成组的子目录" : "汇总范围内各组，文件不重复计算"]
+        }
         if countsEvents {
-            let title = directEvents ? parent?.name ?? name : name
-            let scope = directEvents ? "仅统计直接发生在该目录的事件" : "包含子目录的事件"
+            let title = summaryRow ? parent?.name ?? name : name
+            let scope = summaryRow ? "仅统计直接发生在该目录的事件" : "包含子目录的事件"
             return [title,path,"事件数\t"+formatted(size)+" · "+String(format:"%.2f%%",share),
                     scope,"系统可能合并事件，条数不代表写入次数。"]
         }

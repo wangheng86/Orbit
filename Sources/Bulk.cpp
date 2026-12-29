@@ -15,6 +15,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_set>
+#include <unordered_map>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -143,6 +144,9 @@ struct Engine {
     bool finished = false;
     std::atomic<bool> stop{false};
     std::unordered_set<uint64_t> seen;
+    // Only populated for the small-file report. No per-entry cost on a normal scan.
+    struct SmallCount { uint64_t total = 0, local = 0; };
+    std::unordered_map<const OrbitDirectory*,SmallCount> smallCounts;
     std::atomic<int64_t> files{0}, folders{0}, skipped{0}, links{0}, duplicates{0},
                          allocated{0}, batches{0}, fallback{0}, excluded{0};
     std::atomic<double> completed{0};

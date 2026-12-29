@@ -3,28 +3,45 @@ import CoreServices
 import Darwin
 
 enum RecentMode:Int32,CaseIterable {
-    case all, added, changed, busy
+    case all, added, changed, busy, small
     var title:String {
         switch self {
         case .all:return "全部占用"
         case .added:return "新增文件"
         case .changed:return "变动大文件"
         case .busy:return "活跃目录"
+        case .small:return "小文件很多"
         }
     }
     var hint:String {
         switch self {
         case .all:return "返回原始扫描结果"
-        case .added:return "期间创建或有创建事件、扫描时仍在的文件，按当前占用统计"
-        case .changed:return "期间有创建或内容修改事件的现存文件，按扫描时占用排序"
-        case .busy:return "创建、移除、重命名和内容修改的事件条数，系统可能合并事件"
+        case .added:return "按创建时间筛选，统计现存文件占用。可选用系统创建事件补充。"
+        case .changed:return "按创建或修改时间筛选，按当前占用排序。可选用系统事件补充。"
+        case .busy:return "按创建、移除、重命名和内容修改事件排行。筛选大小时仅统计能匹配的现存文件，不限大小时也计入已移除项。"
+        case .small:return "只用本次扫描识别小文件集中的目录，按占用排序，每个文件只归入一个组。"
         }
     }
+}
+extension RecentMode {
+    var fileView:Bool {self == .added || self == .changed}
+    var defaultDays:Int {self == .changed ? 30 : 7}
+    var defaultMinimum:Int64 {self == .changed ? 100_000_000 : 1_000_000}
 }
 struct RecentFilter:Equatable {
     var mode:RecentMode
     var days:Int
-    var minimum:Int64 = 100_000_000
+    var minimum:Int64
+    var groupCount:Int
+    var verify:Bool
+    var needsLog:Bool {mode == .busy || (mode.fileView && verify)}
+    init(mode:RecentMode,days:Int? = nil,minimum:Int64? = nil,groupCount:Int = 1000,verify:Bool = false) {
+        self.mode = mode
+        self.days = days ?? mode.defaultDays
+        self.minimum = minimum ?? mode.defaultMinimum
+        self.groupCount = groupCount
+        self.verify = verify
+    }
 }
 
 struct RecentResult {
@@ -95,10 +112,13 @@ final class RecentJournal {
     private final class Index {
         let handle:UnsafeMutableRawPointer
         let days:Int
+        let floor:Int64
+        var allDirectories = false
         var coverage = 0
         var partial = false
-        init(_ root:OrbitEntry,_ prefix:String,_ bounds:OrbitWindowBounds,_ days:Int) {
+        init(_ root:OrbitEntry,_ prefix:String,_ bounds:OrbitWindowBounds,_ days:Int,floor:Int64 = 0) {
             self.days = days
+            self.floor = floor
             handle = orbit_index(root,prefix,bounds)
         }
         deinit {orbit_index_release(handle)}
@@ -134,8 +154,14 @@ final class RecentJournal {
         }
         return OrbitWindowBounds(day:0,week:0,month:0,end:end,one:cutoff(1),seven:cutoff(7),thirty:cutoff(30),now:UInt32(now))
     }
-    private func load(_ days:Int,task:Operation,update:@escaping(Int64)->Void)->Index? {
-        if let cache,cache.days>=days {return cache}
+    // Only the serial history queue touches the cache. A metadata query can
+    // run independently while the user visits another view during a replay.
+    private func load(_ filter:RecentFilter,task:Operation,preview:((Node)->Void)?,
+                      update:@escaping(Int64)->Void)->Index? {
+        let days = filter.days
+        let floor:Int64 = filter.mode == .busy ? 1_000_000 : min(filter.minimum,1_000_000)
+        if let cache,cache.days>=days,cache.floor<=floor,
+           filter.mode != .busy || filter.minimum>=cache.floor || cache.allDirectories {return cache}
         let volume = volume()
         let now = asOf.timeIntervalSince1970
         func cutoff(_ days:Int)->Double {
@@ -151,7 +177,7 @@ final class RecentJournal {
         bounds.day = one
         bounds.week = seven
         bounds.month = thirty
-        let index = Index(entry,volume?.1 ?? "",bounds,days)
+        let index = Index(entry,volume?.1 ?? "",bounds,days,floor:floor)
         guard let (device,path) = volume else {return index}
         var available = days
         var start = days==30 ? thirty : days==7 ? seven : one
@@ -160,7 +186,22 @@ final class RecentJournal {
             start = boundary(available)
         }
         guard start>0,start<=end,!task.isCancelled else {return index}
-        let replay = Replay(index.handle,update:update)
+        index.allDirectories = filter.mode == .busy || floor == 0
+        orbit_select_candidates(index.handle,floor,index.allDirectories ? 1 : 0)
+        var nextFrame = 0.0
+        let replay = Replay(index.handle) { [self] count in
+            update(count)
+            // Called on the event stream's serial queue between batches. The
+            // published tree owns its own arena and never borrows mutable facts.
+            guard let preview,filter.mode == .busy,!task.isCancelled else {return}
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now >= nextFrame else {return}
+            nextFrame = now+1
+            if let part = project(filter,index:index,task:task),part.size>0 {
+                preview(part)
+                nextFrame = now+3
+            }
+        }
         guard replay.read(device:device,path:path,start:start,task:task) else {
             if task.isCancelled {return nil}
             // Never present an interrupted prefix as a complete query.
@@ -168,32 +209,34 @@ final class RecentJournal {
         }
         index.coverage = available
         index.partial = replay.partial
+        if task.isCancelled {return nil}
         cache = index
         return index
     }
-    private func project(_ filter:RecentFilter,index:Index,task:Operation,preview:Bool = false)->Node? {
+    private func project(_ filter:RecentFilter,index:Index,task:Operation)->Node? {
         guard !task.isCancelled else {return nil}
         var projected = OrbitEntry()
-        let minimum = filter.mode == .changed ? filter.minimum : 0
-        let mode:Int32 = preview && filter.mode == .changed ? 4 : filter.mode.rawValue
-        guard let handle = orbit_project(index.handle,mode,Int32(filter.days),minimum,
+        let minimum = filter.mode == .small ? Int64(filter.groupCount) : filter.minimum
+        guard let handle = orbit_project(index.handle,filter.mode.rawValue,Int32(filter.days),minimum,
             original.cutoff,{ptr in
                 Unmanaged<Operation>.fromOpaque(ptr!).takeUnretainedValue().isCancelled ? 1 : 0
             },Unmanaged.passUnretained(task).toOpaque(),&projected) else {return nil}
-        let storage = Storage(handle,cutoff:original.cutoff,original:original,countsEvents:filter.mode == .busy)
+        let storage = Storage(handle,cutoff:original.cutoff,original:original,countsEvents:filter.mode == .busy,smallGroups:filter.mode == .small)
         return Node(projected,storage,title)
     }
     func query(_ filter:RecentFilter,task:Operation,preview:((Node)->Void)? = nil,
                update:@escaping(Int64)->Void = {_ in})->RecentResult? {
-        if let preview,filter.mode != .busy,(cache?.days ?? 0) < filter.days,
-           let initial = project(filter,index:Index(entry,"",dates(),filter.days),task:task,preview:true) {
-            preview(initial)
+        guard !task.isCancelled,filter.mode != .all else {return nil}
+        if !filter.needsLog {
+            let metadata = Index(entry,"",dates(),filter.days)
+            guard let result = project(filter,index:metadata,task:task) else {return nil}
+            return RecentResult(root:result,notice:nil)
         }
-        guard !task.isCancelled,let index = load(filter.days,task:task,update:update),
+        guard let index = load(filter,task:task,preview:preview,update:update),
               let result = project(filter,index:index,task:task) else {return nil}
         let notice:String?
         if index.coverage == 0 {
-            notice = filter.mode == .added ? "仅按创建时间" : "事件历史不可用"
+            notice = filter.mode == .busy ? "事件历史不可用" : "仅按扫描时间戳"
         } else if index.partial {notice = "事件可能缺失"}
         else if index.coverage < filter.days {notice = "事件仅覆盖近 \(index.coverage) 天"}
         else {notice = nil}

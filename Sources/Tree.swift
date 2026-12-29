@@ -102,7 +102,15 @@ final class Node {
         return folder
     }
     var countsEvents:Bool {storage?.countsEvents ?? (groupStart != nil && parent?.countsEvents == true)}
-    var directEvents:Bool {countsEvents && !folder && groupStart == nil}
+    var smallGroups:Bool {storage?.smallGroups ?? (groupStart != nil && parent?.smallGroups == true)}
+    var directoryReport:Bool {countsEvents || smallGroups}
+    var summaryRow:Bool {directoryReport && !folder && groupStart == nil}
+    var smallCount:UInt64 {
+        guard smallGroups,let storage else {return 0}
+        let directory = summaryRow ? parent?.record.directory : record.directory
+        guard let directory else {return 0}
+        return orbit_small_count(storage.handle,directory,summaryRow ? 1 : 0)
+    }
     func formatted(_ amount:Int)->String {countsEvents ? amount.formatted()+" 次" : bytes(amount)}
     var amount: String { note ?? formatted(size) }
     var created:Date? {timestamp(record.created)}
@@ -114,7 +122,7 @@ final class Node {
         guard seconds > 0, note == nil else {return nil}
         return Date(timeIntervalSince1970:TimeInterval(seconds))
     }
-    var canQueryUsage:Bool {storage != nil && !countsEvents && note == nil && record.dataless == 0}
+    var canQueryUsage:Bool {storage != nil && !directoryReport && note == nil && record.dataless == 0}
     private var groupAge:AgeBytes?
     var age:AgeBytes {
         if let groupAge {return groupAge}

@@ -166,7 +166,7 @@ final class InspectionCard:NSView {
 }
 
 extension MapView {
-    var lens:Bool {source != nil && !current.countsEvents && (optionHeld || lensPinned)}
+    var lens:Bool {source != nil && !current.directoryReport && (optionHeld || lensPinned)}
     var reduceMotion:Bool {NSWorkspace.shared.accessibilityDisplayShouldReduceMotion}
     @objc func toggleLens() {lensPinned.toggle()}
     func refreshLens() {
@@ -177,7 +177,7 @@ extension MapView {
     }
     func updateAgeSummary() {
         let button = footer.age
-        button.isHidden = source == nil || scanning || current.countsEvents
+        button.isHidden = source == nil || scanning || current.directoryReport
         guard !button.isHidden else {footer.needsLayout=true;return}
         let sum = panel.tally
         let age = sum.hasItems ? sum.age : current.age

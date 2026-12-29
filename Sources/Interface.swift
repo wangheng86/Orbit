@@ -274,7 +274,9 @@ final class RankCell:NSTableCellView {
         guard let node else {return}
         guard let panel,let map = panel.map else {return}
         let metric = panel.metric
-        if node.countsEvents {
+        if node.smallGroups {
+            time.stringValue = node.smallCount.formatted()+" 个"
+        } else if node.countsEvents {
             time.stringValue = fraction > 0 && fraction < 0.001 ? "<0.1%" : String(format:"%.1f%%",fraction*100)
         } else if node.note != nil {
             time.stringValue = "—"
@@ -288,7 +290,7 @@ final class RankCell:NSTableCellView {
         }
         let usage = waiting ? "正在查询" : ActivityDate.exact(lastUse)
         inspectionLines = node.inspection(path:detail,total:map.current.size,usage:usage)
-        time.setAccessibilityLabel((node.countsEvents ? "事件占比" : metric.rawValue)+" "+time.stringValue)
+        time.setAccessibilityLabel((node.smallGroups ? "小文件数" : node.countsEvents ? "事件占比" : metric.rawValue)+" "+time.stringValue)
         setAccessibilityLabel(inspectionLines.joined(separator:"，"))
         if map.inspector.visible,map.inspector.item === node,!map.inspector.onChart {map.inspector.present(self,in:map)}
     }
@@ -296,17 +298,18 @@ final class RankCell:NSTableCellView {
         usageTask?.cancel()
         usageTask = nil
         node = item
-        name.stringValue = item.directEvents && map.fileMode ? item.parent?.name ?? item.name : item.name
+        name.stringValue = item.summaryRow && map.fileMode ? item.parent?.name ?? item.name : item.name
         amount.stringValue = item.formatted(item.size)
         let owner = map.realDirectory
         fraction = CGFloat(item.size)/CGFloat(max(1,map.current.size))
         let share = fraction > 0 && fraction < 0.001 ? "<0.1%" : String(format:"%.1f%%",fraction*100)
-        if item.countsEvents {
-            if item.directEvents && map.fileMode {
+        if item.directoryReport {
+            if item.summaryRow && map.fileMode {
                 let path = item.path.dropFirst(owner.path.count).dropLast(2).map(\.name).joined(separator:"/")
-                subtitle.stringValue = item.parent === owner ? "当前目录 · 仅本级" : path.isEmpty ? owner.name : path
+                subtitle.stringValue = item.parent === owner ? (item.smallGroups ? "当前目录 · 本组" : "当前目录 · 仅本级") : path.isEmpty ? owner.name : path
             } else {
-                subtitle.stringValue = item.directEvents ? "仅本级，不含子目录" : "含子目录"
+                subtitle.stringValue = item.smallGroups ? (item.summaryRow ? "不含已单列子组" : "含子组") :
+                    (item.summaryRow ? "仅本级，不含子目录" : "含子目录")
             }
         } else if let note = item.note {
             subtitle.stringValue = note
@@ -316,12 +319,12 @@ final class RankCell:NSTableCellView {
         } else {
             subtitle.stringValue = item.folder ? "\(item.children.count) 个子项 · "+share : "占比 "+share
         }
-        let folder = item.folder || item.directEvents
+        let folder = item.folder || item.summaryRow
         icon.image = NSImage(systemSymbolName:folder ? "folder.fill" : "doc.fill",accessibilityDescription:folder ? "文件夹" : "文件")
         arrow.image = NSImage(systemSymbolName:item.folder ? "chevron.right" : "arrow.turn.down.right",accessibilityDescription:nil)
         panel = map.panel
         hasArrow = item.folder || item.parent !== owner
-        check.setAccessibilityLabel("合计 "+item.name)
+        check.setAccessibilityLabel("合计 "+name.stringValue)
         detail = map.diskURL(item)?.path ?? item.path.map(\.name).joined(separator:"/")
         lastUse = nil
         let url = item.canQueryUsage ? map.diskURL(item) : nil
@@ -524,13 +527,18 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         heading.stringValue = map.current.name
         heading.toolTip = map.current.name
         total.stringValue = map.current.amount
-        timeMenu.isHidden = map.current.countsEvents
+        timeMenu.isHidden = map.current.directoryReport
         sumButton.toolTip = map.current.countsEvents ? "连续拖选多项，查看合计事件数" : "连续拖选多项，查看合计占用"
         needsLayout = true
-        empty.stringValue = map.current.countsEvents ? "没有匹配的目录事件" : map.fileMode ? "没有占用磁盘空间的文件" : "当前层级没有项目"
+        empty.stringValue = map.current.smallGroups ? "没有达到数量门槛的目录" : map.current.countsEvents ? "没有匹配的目录事件" : map.fileMode ? "没有占用磁盘空间的文件" : "当前层级没有项目"
         updating = true
         rows.deselectAll(nil)
         rows.rowHeight = map.rowHeight
+        // Materialize the first ranked rows before asking NSTableView for
+        // its initial row count. A later page update must not paint a blank frame.
+        if map.fileMode,let files = map.files,files.rows.isEmpty {
+            files.load(Int(scroll.contentSize.height/map.rowHeight)+40)
+        }
         rows.reloadData()
         scroll.contentView.scroll(to:.zero)
         updating = false
@@ -567,7 +575,8 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         if rows.numberOfRows != count {rows.noteNumberOfRowsChanged()}
         empty.isHidden = count > 0 || more
         guard !tally.active else {return}
-        let text = map.current.countsEvents ? (map.fileMode ? "本级事件数降序" : "含子目录 · 事件数降序")
+        let text = map.current.smallGroups ? ("小文件 "+map.current.smallCount.formatted()+" 个 · 占用降序")
+            : map.current.countsEvents ? (map.fileMode ? "本级事件数降序" : "含子目录 · 事件数降序")
             : map.fileMode ? "含子目录 · 占用降序" : "\(count) 项 · 占用降序"
         if summary.stringValue != text {summary.stringValue = text}
     }

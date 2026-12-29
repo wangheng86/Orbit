@@ -33,6 +33,9 @@ typedef struct {
     uint32_t one, seven, thirty, now;
 } OrbitWindowBounds;
 void *orbit_index(OrbitEntry root, const char *relative, OrbitWindowBounds bounds);
+void orbit_select_candidates(void *index, int64_t floor, int allDirectories);
+int orbit_candidate(void *index, uint64_t fileID);
+uint64_t orbit_small_count(void *owner, const OrbitDirectory *directory, int direct);
 void orbit_index_release(void *index);
 void orbit_record(void *index, const char *path, uint64_t fileID, uint32_t flags, uint64_t event);
 int orbit_batch(void *index, void *paths, const uint32_t *flags, const uint64_t *ids, size_t count);

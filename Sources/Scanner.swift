@@ -17,11 +17,13 @@ final class Storage {
     // Projections borrow names from the original scan, never from the journal.
     let original:Storage?
     let countsEvents:Bool
-    init(_ handle:UnsafeMutableRawPointer,cutoff:UInt32,original:Storage? = nil,countsEvents:Bool = false) {
+    let smallGroups:Bool
+    init(_ handle:UnsafeMutableRawPointer,cutoff:UInt32,original:Storage? = nil,countsEvents:Bool = false,smallGroups:Bool = false) {
         self.handle = handle
         self.cutoff = cutoff
         self.original = original
         self.countsEvents = countsEvents
+        self.smallGroups = smallGroups
     }
     deinit {orbit_release(handle)}
 }

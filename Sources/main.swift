@@ -525,6 +525,7 @@ final class MapView:NSView, NSToolbarDelegate {
         window?.makeFirstResponder(self)
     }
     func presentRecent(_ result:Node,filter:RecentFilter,scope:Node,url:URL) {
+        let refresh = recentMode == filter.mode && recentScope === scope
         let previous = recentScope == nil ? [] : Array(realDirectory.path.dropFirst())
         if savedView == nil {savedView = SavedView(visit:visit(),history:history,lists:parentLists)}
         prepareViewChange()
@@ -534,8 +535,10 @@ final class MapView:NSView, NSToolbarDelegate {
         trail.removeAll()
         root = result
         current = result.correspondingFolder(previous) ?? result
-        directoryMode = filter.mode == .added ? 0 : 1
-        groupMode = 0
+        if !refresh {
+            directoryMode = filter.mode == .added ? 0 : 1
+            groupMode = 0
+        }
         colors.reset(source?.path ?? url.path)
         layoutRings()
         needsDisplay = true
@@ -614,9 +617,9 @@ final class MapView:NSView, NSToolbarDelegate {
         fileOffset = position?.file ?? 0
         files = position?.ranking ?? FileRanking(current)
         rankingControl.selectedSegment = inGroupRoute ? groupMode : directoryMode
-        rankingControl.setLabel(current.countsEvents ? "全部目录":"全部文件",forSegment:1)
-        rankingControl.setToolTip(current.countsEvents ? "各目录含子目录的事件数":"直属文件和文件夹一起排序，文件夹按总占用计算",forSegment:0)
-        rankingControl.setToolTip(current.countsEvents ? "按直接发生在各目录的事件数排序，不重复计入祖先":"展开所有子目录，仅按单个文件的磁盘占用排序",forSegment:1)
+        rankingControl.setLabel(current.directoryReport ? "全部目录":"全部文件",forSegment:1)
+        rankingControl.setToolTip(current.smallGroups ? "按子树合计已成组小文件的占用" : current.countsEvents ? "各目录含子目录的事件数":"直属文件和文件夹一起排序，文件夹按总占用计算",forSegment:0)
+        rankingControl.setToolTip(current.smallGroups ? "按各组小文件占用排序，不重复计算" : current.countsEvents ? "按直接发生在各目录的事件数排序，不重复计入祖先":"展开所有子目录，仅按单个文件的磁盘占用排序",forSegment:1)
         rankingControl.isHidden = false
         colors.enter(current)
         rebuildChart()
@@ -713,9 +716,9 @@ final class MapView:NSView, NSToolbarDelegate {
         let sum = panel.tally
         let focus = sum.active ? nil : hover
         if recentMode != .all && current.size == 0 {
-            let empty = recentMode == .busy ? "没有匹配的目录事件" : "没有匹配的文件"
+            let empty = recentMode == .small ? "没有小文件集中的目录" : recentMode == .busy ? "没有匹配的目录事件" : "没有匹配的文件"
             label(empty,R(x:0,y:center.y-27,width:w,height:28),17,white,.semibold,.center)
-            label("试试其他时间范围或返回全部占用",R(x:0,y:center.y+6,width:w,height:23),13,muted,.regular,.center)
+            label(recentMode == .small ? "试试降低每组的数量门槛" : "试试不限大小或更长的时间范围",R(x:0,y:center.y+6,width:w,height:23),13,muted,.regular,.center)
             return
         }
         let widthAvailable = radius-hole
@@ -733,9 +736,11 @@ final class MapView:NSView, NSToolbarDelegate {
         let x = center.x-hole+5, y = center.y, width = hole*2-10
         let size = sum.hasItems ? sum.amount : n.size
         let age = sum.hasItems ? sum.age : n.age
-        let title = sum.hasItems ? "已选 \(sum.rows.count) 项" : n.directEvents && fileMode ? n.parent?.name ?? n.name : n.name
+        let title = sum.hasItems ? "已选 \(sum.rows.count) 项" : n.summaryRow && fileMode ? n.parent?.name ?? n.name : n.name
         let amount = lens ? (age.unknown == size ? "—" : bytes(age.old)) : sum.hasItems ? current.formatted(size) : n.amount
-        label(title,R(x:x,y:y-45,width:width,height:24),14,focus == nil ? muted : white,.medium,.center)
+        let lineWidth = min(width,2*sqrt(max(1,hole*hole-41*41))-6)
+        let side = center.x-lineWidth/2
+        label(title,R(x:side,y:y-45,width:lineWidth,height:24),hole<75 ? 12 : 14,focus == nil ? muted : white,.medium,.center)
         label(amount,R(x:x,y:y-18,width:width,height:36),min(28,hole*0.265),white,.semibold,.center)
         if intro < 0.36 {return}
         let info:String
@@ -745,9 +750,12 @@ final class MapView:NSView, NSToolbarDelegate {
         } else if sum.hasItems || focus != nil {
             info = String(format:"%.1f%%",Double(size)*100/Double(max(1,current.size)))
         } else if current !== root {info = "↑  返回上级"}
-        else if recent.previewing {info = recent.previewTitle}
+        else if recent.previewing {info = "事件统计中"}
+        else if current.smallGroups {
+            info = current.smallCount.formatted()+(hole<85 ? " 个" : " 个小文件")
+        }
         else {info = current.countsEvents ? "目录事件" : recentMode == .all ? "已统计占用" : "当前占用"}
-        label(info,R(x:x,y:y+21,width:width,height:24),13,focus == nil ? (current === root ? muted : oklch(dark ? 0.78 : 0.45,0.12,displayedAnchor.hue)) : accent,.medium,.center)
+        label(info,R(x:side,y:y+21,width:lineWidth,height:24),hole<75 ? 11 : 13,focus == nil ? (current === root ? muted : oklch(dark ? 0.78 : 0.45,0.12,displayedAnchor.hue)) : accent,.medium,.center)
     }
     override func draw(_ dirtyRect:R) {
         if source == nil {
@@ -768,7 +776,7 @@ final class MapView:NSView, NSToolbarDelegate {
     }
     func go(_ n:Node?,originFile:Node? = nil,restoring:Visit? = nil) {
         guard let n,n.folder || n.groupStart != nil else {return}
-        if !recent.previewing {recent.cancel()}
+        if recent.loading && !recent.previewing && !recent.checking {recent.cancel()}
         if n.groupStart != nil, divider?.shown == false {divider?.setShown(true,animated:false)}
         guard n !== current else {return}
         clearEffects()
@@ -1234,38 +1242,62 @@ if CommandLine.arguments.contains("--check") {
         let scope = original.children.first{$0.name == "Design" && $0.folder} ?? original
         if scope !== original {view.go(scope)}
         expect(!bar.isHidden && bar.frame.maxX < frame.minX)
+        canvas.layoutSubtreeIfNeeded()
+        let chartFrame = view.frame, fixedCenter = view.convert(view.center,to:canvas)
+        let fixedRadius = view.radius, fixedModes = bar.modes.frame
+        func verifyGeometry() {
+            canvas.layoutSubtreeIfNeeded()
+            expect(view.frame == chartFrame && view.convert(view.center,to:canvas) == fixedCenter)
+            expect(view.radius == fixedRadius && bar.modes.frame == fixedModes && view.panel.frame == frame)
+        }
         bar.modes.selectedSegment = 2
         bar.chooseMode()
-        expect(bar.periods.selectedSegment == 2 && bar.cancel() && view.root === original)
-        for mode in [RecentMode.added,.changed,.busy] {
+        expect(bar.periods.selectedSegment == 2 && bar.minimum.indexOfSelectedItem == 3)
+        verifyGeometry()
+        expect(bar.cancel() && view.root === original)
+        verifyGeometry()
+        for mode in [RecentMode.added,.changed,.busy,.small] {
             bar.modes.selectedSegment = Int(mode.rawValue)
             bar.periods.selectedSegment = 0
             bar.minimum.selectItem(at:0)
             bar.change()
+            verifyGeometry()
             let until = Date().addingTimeInterval(30)
             while bar.loading && Date()<until {RunLoop.current.run(until:Date().addingTimeInterval(0.02))}
             expect(!bar.loading && !bar.previewing && view.recentMode == mode)
+            verifyGeometry()
             expect(view.panel.frame == frame && view.recentScope === scope)
             expect(view.diskURL(view.root)?.path == (scope === original ? url : url.appendingPathComponent(scope.name)).path)
             expect(view.current.countsEvents == (mode == .busy))
+            expect(view.current.smallGroups == (mode == .small))
             expect(view.fileMode == (mode != .added))
+            expect(bar.verify.isHidden != mode.fileView)
+            expect(bar.periods.isHidden == (mode == .small) && bar.groupCount.isHidden != (mode == .small))
+            if mode.fileView {
+                let metadata = view.root
+                bar.checkHistory()
+                expect(bar.checking && bar.cancel() && view.root === metadata)
+            }
+            if mode == .small {expect(!view.lens && bar.groupCount.indexOfSelectedItem == 1)}
             if mode == .busy {
                 expect(view.current.amount.hasSuffix("次") && !view.lens)
                 if let row = view.rankedNode(0) {
-                    expect(row.directEvents && view.diskURL(row) == view.diskURL(row.parent!))
+                    expect(row.summaryRow && view.diskURL(row) == view.diskURL(row.parent!))
                 }
             }
             _ = render()
         }
         bar.modes.selectedSegment = 0
         bar.chooseMode()
+        verifyGeometry()
         expect(view.current === scope && view.root === original && !view.fileMode)
+        print("五种视图切换、读取和取消时，旭日图圆心、半径、主控件与面板位置保持不变")
         if scope !== original {
             view.go(original)
             RunLoop.current.run(until:Date().addingTimeInterval(0.44))
             expect(view.progress == 1)
         }
-        print("时间视图、取消、目录范围、事件单位、排行布局与返回原图通过")
+        print("时间筛选、手动核对、取消、小文件分组、事件单位、排行布局与返回原图通过")
     }
     _ = render()
     let s = view.sectors.first{$0.level == 0 && $0.node.folder}!

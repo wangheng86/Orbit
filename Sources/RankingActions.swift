@@ -5,7 +5,7 @@ extension MapView {
     // synthetic breadcrumb. Reject commands from a previous scan.
     func diskURL(_ node:Node)->URL? {
         guard let source,node.groupStart == nil,root.contains(node) else {return nil}
-        let target = node.directEvents ? node.parent ?? node : node
+        let target = node.summaryRow ? node.parent ?? node : node
         return target.path.dropFirst().reduce(recentURL ?? source) { url,part in
             url.appendingPathComponent(part.name,isDirectory:part.folder)
         }
