@@ -708,6 +708,18 @@ final class PendingRow:NSView {
         for v:NSView in [check,icon,name,path,amount,finder,remove] {addSubview(v)}
     }
     required init?(coder:NSCoder) {fatalError()}
+    override func menu(for event:NSEvent)->NSMenu? {
+        guard let node,let map else{return nil}
+        let menu=NSMenu()
+        let item=menu.addItem(withTitle:"询问 AI…",action:#selector(askAboutRow),keyEquivalent:"")
+        item.representedObject=node
+        item.target=self
+        item.isEnabled = !map.panel.cleaning
+        return menu
+    }
+    @objc private func askAboutRow(_ sender:NSMenuItem) {
+        if let n=sender.representedObject as? Node {map?.workspace.ask(n)}
+    }
     func bind(_ entry:PendingList.Entry,_ map:MapView) {
         self.map = map
         let n = entry.node

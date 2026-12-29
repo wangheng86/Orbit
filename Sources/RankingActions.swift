@@ -59,6 +59,9 @@ extension RankPanel:NSMenuItemValidation {
         if let hover = map.hover,hover.groupStart == nil {return hover}
         return map.realDirectory
     }
+    @objc private func askAboutItem(_ item:NSMenuItem) {
+        map?.workspace.ask(item.representedObject as? Node)
+    }
     @objc private func revealItem(_ item:NSMenuItem) {
         if let node = targetNode(item) {reveal(node)}
     }
@@ -123,6 +126,7 @@ extension RankPanel:NSMenuItemValidation {
             add("撤销待清理更改",#selector(undoPending),"arrow.uturn.backward","z")
         }
         menu.addItem(.separator())
+        add("询问 AI…",#selector(askAboutItem(_:)),"sparkles")
         add("在 Finder 中显示",#selector(revealItem),"magnifyingglass","\r")
         menu.addItem(.separator())
         add("复制路径",#selector(copyItem),"doc.on.doc","c").keyEquivalentModifierMask = [.command,.option]

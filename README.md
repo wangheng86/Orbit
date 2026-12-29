@@ -31,11 +31,36 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 **扫描只读取目录和文件元数据。** 扫描和加入列表不会更改文件。**在「待清理」中确认后会真实移动或删除文件。** 扫描结果和列表保存在内存中，退出后清空。
 
+## Orbit 2.0 Alpha 1
+
+[下载预发布版](https://github.com/wangheng86/Orbit/releases/tag/v2.0.0-alpha.1) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
+
+适用于 Apple Silicon、macOS 26 及以上。下载 ZIP，解压后把 **Orbit Alpha.app** 拖入「应用程序」再配置连接。可与 1.0 并存。使用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。请核对随附的 SHA-256。
+
+### 在另一台 Mac 上试用
+
+1. 用 ⌘, 打开「设置 → AI 助手」，检测本机助手或添加兼容 Chat Completions 的模型服务。使用 LM Studio 时请先启动本地服务并加载模型。
+2. 扫描一个测试目录，选择大文件按 ⇧⌘I。可勾选「目录片段与应用线索」帮助判断归属。逐次预览，确认后才发送。Orbit 不发送文件正文。模型判断需要人工核实。
+3. 要让客户端查询 Orbit，在「AI 协作」启用协作和本机访问请求，再到「开发者」注册 Codex、复制 MCP 配置或安装 CLI。保持 Orbit 打开。可让助手先调用 `orbit_request_access`，再查询占用最大的文件。
+4. 仅批准自己发起的请求。授权包含当前目录的整个扫描子树，默认隐藏名称。允许展示后可查看筛选、导航和标注，点击或滚动即可接管。在「隐私与安全」撤权。
+
+**清理始终由用户在 Orbit 内审阅并长按确认。** CLI 和 MCP 均无移入废纸篓、永久删除或代为确认的接口。外部助手自身已有的系统权限由其运行环境管理。
+
+### Alpha 限制
+
+- 应用内问答支持直接连接模型服务，或经受限的 Claude Code、DeepSeek Harness 客户端连接同一类服务。后两种需安装兼容的签名版本并另配推理服务，未接入厂商订阅。
+- Codex 和 WorkBuddy 先提供 MCP 接入路径。WorkBuddy 尚未完成登录后的端到端验证。扫描时间筛选以文件元数据为准。连接断开或重扫后需重新授权。
+- 协作默认关闭。远端推理服务或外部客户端可能留存已共享数据，撤权无法收回已发送的信息。
+
+### 开发验证
+
+执行 `./build.sh --debug` 和 `python3 Tests/Alpha/Smoke.py` 可在图形会话中测试合成样本。默认使用临时本地模拟服务。完整测试需要安装两个问答客户端，设置 `ORBIT_TEST_UI_ONLY=1` 可跳过推理。发现 Codex 时会使用独立的临时 CODEX_HOME 验证注册和卸载。调试包仅供本地测试，发布前重新执行常规构建。
+
 ## 开始使用
 
-[下载 Apple Silicon 版本](https://github.com/wangheng86/Orbit/releases/latest)。当前 ZIP 使用 Apple Development 签名，未经过 Apple 公证，macOS 可能阻止启动。也可按下文说明从源码构建。
+以下是两个版本通用的磁盘分析操作。
 
-1. 打开本机构建的 `Orbit.app`，选择文件夹、外接磁盘或「扫描启动数据卷」。首次使用建议从一个熟悉的目录开始。
+1. 打开 Orbit，选择文件夹、外接磁盘或「扫描启动数据卷」。首次使用建议从一个熟悉的目录开始。
 2. 从圆心向外读图。圆心显示当前范围的已统计占用，扇区角度代表占比，每向外一圈深入一级。子目录沿用父级色系，文件颜色较淡。
 3. 单击目录扇区或排行中的目录进入。单击圆心返回一级，点击顶部路径可直接返回任一上级。较小的同级项目合并为「其余」，点击可展开查看。
 4. 在右侧切换排行。两种视图均按占用降序排列，切换时复用本次扫描结果。
@@ -133,10 +158,10 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前版本为 **1.0.0**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前分支版本为 **2.0.0-alpha.1**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
-git clone https://github.com/wangheng86/Orbit.git
+git clone --branch alpha/2.0 https://github.com/wangheng86/Orbit.git
 cd Orbit
 security find-identity -v -p codesigning
 ```
@@ -146,7 +171,7 @@ security find-identity -v -p codesigning
 ```sh
 export ORBIT_SIGN_IDENTITY='替换为你的开发证书指纹'
 ./build.sh
-open ./Orbit.app
+open ".build/orbit-alpha/Orbit Alpha.app"
 ```
 
 也可以把指纹单独写入仓库根目录的 `.signing-identity`。该文件已被 Git 忽略，环境变量优先。构建脚本编译应用和测试工具，验证本地签名，并在 `dist/` 生成 ZIP 包。构建不会覆盖「应用程序」目录中的版本。
@@ -164,7 +189,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 .build/compare Design
 xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 .build/privacy
-./Orbit.app/Contents/MacOS/Orbit --check
+".build/orbit-alpha/Orbit Alpha.app/Contents/MacOS/Orbit" --check
 ```
 
 - `activity-test` 核对时间戳、目录汇总和 Spotlight 查询。

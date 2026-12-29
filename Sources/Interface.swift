@@ -7,14 +7,14 @@ final class AppearanceMenu:NSMenu {
             item.target = self
             item.tag = i
         }
-        apply(UserDefaults.standard.integer(forKey:"OrbitAppearance"))
+        apply(Preferences.store.integer(forKey:"OrbitAppearance"))
     }
     func apply(_ mode:Int) {
         NSApp.appearance = mode == 0 ? nil : NSAppearance(named:mode == 1 ? .aqua : .darkAqua)
         for item in items where item.action == #selector(selectStyle(_:)) {item.state = item.tag == mode ? .on : .off}
     }
     @objc func selectStyle(_ item:NSMenuItem) {
-        UserDefaults.standard.set(item.tag,forKey:"OrbitAppearance")
+        Preferences.store.set(item.tag,forKey:"OrbitAppearance")
         apply(item.tag)
     }
 }
@@ -313,7 +313,10 @@ final class RankCell:NSTableCellView {
         let queued = map.panel.isPending(node)
         if titleStyle?.queued != queued {updateAccessibilityLabel(queued)}
         arrow.isHidden = focused || tally.active || !hasArrow
-        let active = marked || focused || (!tally.active && node.folder && map.hover.map{node.contains($0)} == true)
+        let annotated=map.agentMark===node
+        if annotated {icon.contentTintColor = .systemOrange}
+        name.toolTip=annotated ? "AI · "+map.agentNote : nil
+        let active = annotated || marked || focused || (!tally.active && node.folder && map.hover.map{node.contains($0)} == true)
         guard titleStyle?.queued != queued || titleStyle?.active != active else {return}
         titleStyle = (queued,active)
         let paragraph = NSMutableParagraphStyle()
@@ -507,7 +510,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         folderButton.target = self
         folderButton.action = #selector(openDirectory)
         if !CommandLine.arguments.contains("--check"),
-           let value = UserDefaults.standard.string(forKey:"OrbitTimeMetric"),
+           let value = Preferences.store.string(forKey:"OrbitTimeMetric"),
            let saved = ActivityMetric(rawValue:value) {metric = saved}
         for option in ActivityMetric.allCases {
             timeMenu.addItem(withTitle:option.rawValue)
@@ -555,7 +558,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         metric = selected
         timeMenu.toolTip = metric.hint
         if !CommandLine.arguments.contains("--check") {
-            UserDefaults.standard.set(value,forKey:"OrbitTimeMetric")
+            Preferences.store.set(value,forKey:"OrbitTimeMetric")
         }
         refreshDates()
     }
@@ -779,6 +782,8 @@ final class ScanMeter:NSView {
 }
 
 final class Footer:NSView {
+    let agentBadge=NSButton(title:"正在共享",target:nil,action:nil)
+    let restore=NSButton(title:"返回展示前",target:nil,action:nil)
     let status = NSTextField(labelWithString:"")
     let meter = ScanMeter(frame:.zero)
     let age = NSButton(title:"超 1 年未修改",target:nil,action:nil)
@@ -805,6 +810,9 @@ final class Footer:NSView {
         age.setButtonType(.pushOnPushOff)
         message.font = .systemFont(ofSize:12,weight:.medium)
         message.isHidden = true
+        for b in [agentBadge,restore] {b.isHidden=true;b.controlSize = .small;b.target=map;addSubview(b)}
+        agentBadge.action = #selector(MapView.sharingSettings)
+        restore.action = #selector(MapView.returnFromDemo)
         for v:NSView in [meter,status,age,message] {addSubview(v)}
     }
     override func layout() {
@@ -814,7 +822,10 @@ final class Footer:NSView {
         meter.frame = R(x:w-length-14,y:6,width:length,height:28)
         let buttonWidth = age.isHidden ? 0 : min(280,age.intrinsicContentSize.width+12)
         age.frame = R(x:w-14-buttonWidth,y:8,width:buttonWidth,height:24)
-        status.frame = R(x:14,y:11,width:max(1,w-38-(meter.isHidden ? buttonWidth : length)),height:18)
+        let space:CGFloat=(agentBadge.isHidden ? 0:126)+(restore.isHidden ? 0:102)
+        agentBadge.frame=R(x:10,y:7,width:123,height:26)
+        restore.frame=R(x:agentBadge.isHidden ? 10:136,y:7,width:96,height:26)
+        status.frame = R(x:14+space,y:11,width:max(1,w-38-space-(meter.isHidden ? buttonWidth : length)),height:18)
         message.frame = status.frame
     }
 }
@@ -888,7 +899,7 @@ final class WidthHandle:NSView {
 final class OrbitSplit:NSView {
     weak var map:MapView?
     let grip = WidthHandle()
-    var preferred = UserDefaults.standard.double(forKey:"OrbitRankWidth")
+    var preferred = Preferences.store.double(forKey:"OrbitRankWidth")
     var actualWidth:CGFloat {min(max(310,preferred),540,max(0,bounds.width-476))}
     var shown = false
     var fraction:CGFloat = 0
@@ -910,14 +921,14 @@ final class OrbitSplit:NSView {
     }
     func reveal(_ panel:RankPanel) {
         if preferred == 0 {preferred = bounds.width*0.34}
-        if map?.source == nil {setShown(true,animated:false)}
+        if map?.source == nil {setShown(!Preferences.store.bool(forKey:"OrbitFocus"),animated:false)}
     }
     func resizePanel(_ width:CGFloat) {
         preferred = min(540,max(310,min(bounds.width-476,width)))
         arrange()
     }
     func rememberWidth() {
-        if !CommandLine.arguments.contains("--check") {UserDefaults.standard.set(actualWidth,forKey:"OrbitRankWidth")}
+        if !CommandLine.arguments.contains("--check") {Preferences.store.set(actualWidth,forKey:"OrbitRankWidth")}
     }
     func setShown(_ value:Bool,animated:Bool) {
         guard let map else {return}

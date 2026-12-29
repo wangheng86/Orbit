@@ -55,13 +55,13 @@ final class ThemeMenu:NSMenu {
             choice.target = self
             choice.image = theme.swatch
         }
-        let value = save ? UserDefaults.standard.string(forKey:key) : nil
+        let value = save ? Preferences.store.string(forKey:key) : nil
         apply(value.flatMap(ChartTheme.init(rawValue:)) ?? .standard)
     }
     @objc private func selectTheme(_ item:NSMenuItem) {
         guard let value = item.representedObject as? String,let theme = ChartTheme(rawValue:value) else {return}
         apply(theme)
-        if save {UserDefaults.standard.set(value,forKey:key)}
+        if save {Preferences.store.set(value,forKey:key)}
     }
     private func apply(_ theme:ChartTheme) {
         for item in items {item.state = (item.representedObject as? String) == theme.rawValue ? .on : .off}

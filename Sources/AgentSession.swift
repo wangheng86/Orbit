@@ -1,0 +1,406 @@
+import Foundation
+import Security
+
+// One process per turn. The assistant receives no service credential. Only the
+// reviewed prompt can reach a model, through a single-use authenticated relay.
+final class AgentSession: @unchecked Sendable {
+  typealias Obj = Wire.Object
+  private let lock = NSLock()
+  private var child: Process?
+  private var inference: Task<String, Error>?
+  private var cancelled = false
+  private var relay: Int32 = -1
+  private var failure: Error?
+  private let secret = UUID().uuidString
+  private let invalid = ConnectError("助手协议或工具隔离检查失败，未继续执行。")
+  private func stop() {
+    lock.lock()
+    defer { lock.unlock() }
+    cancelled = true
+    inference?.cancel()
+    if relay >= 0 { shutdown(relay, SHUT_RDWR) }
+    if let child, child.isRunning { child.terminate() }
+  }
+  private func run(_ command: [String], env: [String: String], dir: URL, port: UInt16, allowed: URL)
+    throws -> Process
+  {
+    let p = Process()
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    func quote(_ path: String) throws -> String {
+      guard !path.contains("\""), !path.contains("\\"), !path.contains("\n") else { throw invalid }
+      return "\"" + path + "\""
+    }
+    let appPath = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+    let profile = """
+      (version 1)(allow default)(deny network*)
+      (allow network-outbound (remote ip "localhost:\(port)"))
+      (deny file-read* (require-all (subpath \(try quote(home))) (require-not (subpath \(try quote(allowed.path)))) (require-not (subpath \(try quote(appPath))))))
+      (deny file-write* (require-not (require-any (subpath \(try quote(dir.path))) (literal "/dev/null"))))
+      """
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+    p.arguments = ["-p", profile] + command
+    p.environment = env
+    p.currentDirectoryURL = dir
+    p.standardError = FileHandle.nullDevice
+
+    p.standardInput = Pipe()
+    p.standardOutput = Pipe()
+    lock.lock()
+    defer { lock.unlock() }
+    guard !cancelled else { throw CancellationError() }
+    try p.run()
+    child = p
+    return p
+  }
+  private func checked(_ url: URL, rule: String) throws {
+    var code: SecStaticCode?
+    var requirement: SecRequirement?
+    guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == 0, let code,
+      SecRequirementCreateWithString(
+        ("anchor apple generic and " + rule) as CFString, [], &requirement) == 0, let requirement,
+      SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement) == 0
+    else { throw ConnectError("助手签名未通过检查。") }
+  }
+  private func command(_ agent: String, _ dir: URL, _ port: UInt16) throws -> Process {
+    let base = "http://127.0.0.1:\(port)"
+    var env = [
+      "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": dir.path, "TMPDIR": dir.path,
+      "LANG": "en_US.UTF-8",
+    ]
+    guard
+      let exe = Assistant.discover().first(where: { $0.product.name == agent })?.commands.first?
+        .resolvingSymlinksInPath()
+    else { throw ConnectError("未找到助手的命令行程序。") }
+    if agent == "Claude Code" {
+      try checked(
+        exe,
+        rule:
+          "identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\""
+      )
+      env["ANTHROPIC_BASE_URL"] = base
+      env["ANTHROPIC_API_KEY"] = secret
+      env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+      env["CLAUDE_CONFIG_DIR"] = dir.appendingPathComponent("claude").path
+      return try run(
+        [
+          exe.path, "--bare", "-p", "--tools", "", "--strict-mcp-config",
+          "--no-session-persistence", "--output-format", "json", "--model", "sonnet",
+        ], env: env, dir: dir, port: port, allowed: exe)
+    }
+    guard agent == "DeepSeek Harness",
+      let app = Assistant.discover().first(where: { $0.product.name == agent })?.applications.first,
+      app.appendingPathComponent("Contents/Resources/runtime/cli/bin/dsh").path == exe.path
+    else { throw invalid }
+    try checked(
+      app, rule: "identifier \"com.deepseek.dsh\" and certificate leaf[subject.OU] = \"NAN929V4UM\""
+    )
+    env["DSH_HOME"] = dir.appendingPathComponent("dsh").path
+    env["ORBIT_RELAY"] = secret
+    let cmd = [exe.path, "--profile", "acp"]
+    let cfg = try run(cmd + ["--dump-default-config"], env: env, dir: dir, port: port, allowed: app)
+    let data = (cfg.standardOutput as! Pipe).fileHandleForReading.readDataToEndOfFile()
+    cfg.waitUntilExit()
+    guard cfg.terminationStatus == 0 else { throw invalid }
+    let disabled = [
+      "plan-mode", "typert-gateway", "session-telemetry-otel", "agent-instructions",
+      "skill-filesystem", "remote-access",
+    ]
+    var patches = [Obj]()
+    for line in String(decoding: data, as: UTF8.self).split(separator: "\n")
+    where line.hasPrefix("- id: ") {
+      let key = String(line.dropFirst(6))
+      if key.hasPrefix("tool-") || disabled.contains(key) {
+        patches.append(["id": key, "disabled": true])
+      }
+    }
+    guard patches.count > 7 else { throw invalid }
+    let provider: Obj = [
+      "api": "openai-completions", "baseURL": base + "/v1", "apiKeyEnv": "ORBIT_RELAY",
+      "models": [
+        ["id": "orbit", "name": "Orbit", "contextWindow": 32000, "maxTokens": 4096] as Obj
+      ],
+    ]
+    patches.append(["id": "llm-pi-ai", "config": ["providers": ["orbit": provider]]])
+    patches.append(["id": "acp", "config": ["provider": "orbit", "model": "orbit"]])
+    let file = dir.appendingPathComponent("profile.yaml")
+    try JSONSerialization.data(withJSONObject: patches).write(to: file)
+    return try run(cmd + ["--patch", file.path], env: env, dir: dir, port: port, allowed: app)
+  }
+  private func openRelay() throws -> (Int32, UInt16) {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw invalid }
+    _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let ok = withUnsafeMutablePointer(to: &address) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        bind(fd, $0, length) == 0 && listen(fd, 1) == 0 && getsockname(fd, $0, &length) == 0
+      }
+    }
+    guard ok else {
+      close(fd)
+      throw invalid
+    }
+    lock.lock()
+    relay = fd
+    lock.unlock()
+    return (fd, UInt16(bigEndian: address.sin_port))
+  }
+  private func authorize(_ fd: Int32, _ prompt: String) throws -> String? {
+    var buf = Data()
+    var scratch = [UInt8](repeating: 0, count: 8192)
+    var one: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, 4)
+    var tv = timeval(tv_sec: 8, tv_usec: 0)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout.size(ofValue: tv)))
+    while buf.count < 1_048_576 {
+      let n = recv(fd, &scratch, scratch.count, 0)
+      guard n > 0 else { throw invalid }
+      buf.append(contentsOf: scratch.prefix(n))
+      guard let gap = buf.range(of: Data("\r\n\r\n".utf8)) else { continue }
+      let header = String(decoding: buf[..<gap.lowerBound], as: UTF8.self)
+      let lines = header.components(separatedBy: "\r\n")
+      if lines.first == "HEAD / HTTP/1.1" {
+        let response = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+        _ = response.withCString { send(fd, $0, response.utf8.count, 0) }
+        return nil
+      }
+      guard header.hasPrefix("POST "),
+        lines.contains(where: {
+          $0.lowercased() == "authorization: bearer " + secret.lowercased()
+            || $0.lowercased() == "x-api-key: " + secret.lowercased()
+        }),
+        let line = lines.first(where: { $0.lowercased().hasPrefix("content-length:") }),
+        let length = Int(line.dropFirst(15).trimmingCharacters(in: .whitespaces)), length > 0,
+        length <= 1_048_576
+      else { throw invalid }
+      if buf.count - gap.upperBound < length { continue }
+      let body = try JSONSerialization.jsonObject(with: buf[gap.upperBound...]) as? Obj
+      guard let body, let messages = body["messages"] as? [Obj],
+        let model = body["model"] as? String,
+        body["tools"] == nil || (body["tools"] as? [Any])?.isEmpty == true, body["functions"] == nil
+      else { throw invalid }
+      let contains = messages.contains { msg in
+        if let text = msg["content"] as? String { return text.contains(prompt) }
+        return (msg["content"] as? [Obj] ?? []).contains {
+          ($0["text"] as? String)?.contains(prompt) == true
+        }
+      }
+      guard contains else { throw ConnectError("无法核对助手请求与预览内容。") }
+      return model
+    }
+    throw invalid
+  }
+  private func respond(_ fd: Int32, _ text: String, _ model: String, _ claude: Bool) throws {
+    var body = ""
+    func event(_ d: Obj) throws {
+      if let type = d["type"] as? String { body += "event: " + type + "\n" }
+      body +=
+        "data: " + String(decoding: try JSONSerialization.data(withJSONObject: d), as: UTF8.self)
+        + "\n\n"
+    }
+    if claude {
+      try event([
+        "type": "message_start",
+        "message": [
+          "id": "msg_orbit", "type": "message", "role": "assistant", "model": model, "content": [],
+          "stop_reason": NSNull(), "usage": ["input_tokens": 1, "output_tokens": 0],
+        ] as Obj,
+      ])
+      try event([
+        "type": "content_block_start", "index": 0, "content_block": ["type": "text", "text": ""],
+      ])
+      try event([
+        "type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": text],
+      ])
+      try event(["type": "content_block_stop", "index": 0])
+      try event([
+        "type": "message_delta",
+        "delta": ["stop_reason": "end_turn", "stop_sequence": NSNull()] as Obj,
+        "usage": ["output_tokens": 1],
+      ])
+      try event(["type": "message_stop"])
+    } else {
+      for done in [false, true] {
+        let choice: Obj = [
+          "index": 0, "delta": done ? [:] : ["role": "assistant", "content": text],
+          "finish_reason": done ? "stop" as Any : NSNull(),
+        ]
+        try event([
+          "id": "chatcmpl-orbit", "model": model, "object": "chat.completion.chunk",
+          "created": Int(Date().timeIntervalSince1970), "choices": [choice],
+        ])
+      }
+      body += "data: [DONE]\n\n"
+    }
+    let payload = Data(
+      ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
+        + body).utf8)
+    try payload.withUnsafeBytes { raw in
+      var offset = 0
+      while offset < raw.count {
+        let n = send(fd, raw.baseAddress! + offset, raw.count - offset, 0)
+        guard n > 0 else { throw invalid }
+        offset += n
+      }
+    }
+  }
+  private func talk(_ process: Process, _ claude: Bool, _ dir: URL, _ prompt: String) throws
+    -> String
+  {
+    let input = (process.standardInput as! Pipe).fileHandleForWriting
+    let output = (process.standardOutput as! Pipe).fileHandleForReading
+    if claude {
+      try input.write(contentsOf: Data(prompt.utf8))
+      try input.close()
+      let data = output.readDataToEndOfFile()
+      if data.isEmpty { throw ConnectError("Claude Code 未返回可用数据。") }
+      guard let obj = try JSONSerialization.jsonObject(with: data) as? Obj,
+        obj["is_error"] as? Bool != true, let text = obj["result"] as? String
+      else { throw ConnectError("Claude Code 未能完成请求。") }
+      return text
+    }
+    var pending = Data()
+    func rpc(_ id: Int, _ method: String, _ params: Obj) throws -> (Obj, String) {
+      var line = try JSONSerialization.data(withJSONObject: [
+        "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+      ])
+      line.append(10)
+      try input.write(contentsOf: line)
+      var answer = ""
+      while true {
+        while pending.firstIndex(of: 10) == nil {
+          let more = output.availableData
+          guard !more.isEmpty, pending.count < 2_000_000 else { throw invalid }
+          pending.append(more)
+        }
+        let end = pending.firstIndex(of: 10)!
+        guard let msg = try JSONSerialization.jsonObject(with: pending[..<end]) as? Obj else {
+          throw invalid
+        }
+        pending.removeSubrange(...end)
+        if msg["method"] != nil {
+          guard msg["id"] == nil else { throw invalid }
+          let update = (msg["params"] as? Obj)?["update"] as? Obj
+          let type = update?["sessionUpdate"] as? String ?? ""
+          if type.hasPrefix("tool_call") { throw invalid }
+          if type == "agent_message_chunk",
+            let part = (update?["content"] as? Obj)?["text"] as? String
+          {
+            answer += part
+          }
+        } else if msg["id"] as? Int == id {
+          guard let reply = msg["result"] as? Obj else { throw invalid }
+          return (reply, answer)
+        }
+      }
+    }
+    guard
+      try rpc(1, "initialize", ["protocolVersion": 1, "clientCapabilities": Obj()]).0[
+        "protocolVersion"] as? Int == 1,
+      let id = try rpc(2, "session/new", ["cwd": dir.path, "mcpServers": []]).0["sessionId"]
+        as? String
+    else { throw invalid }
+    let result = try rpc(
+      3, "session/prompt", ["sessionId": id, "prompt": [["type": "text", "text": prompt]]])
+    guard result.0["stopReason"] as? String == "end_turn" else { throw invalid }
+    try input.close()
+    return result.1
+  }
+  private func perform(_ agent: String, _ provider: Provider, _ prompt: String) throws -> String {
+    let dir = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(
+      "orbit-turn-" + UUID().uuidString)
+    try FileManager.default.createDirectory(
+      at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (fd, port) = try openRelay()
+    defer {
+      stop()
+      lock.lock()
+      relay = -1
+      close(fd)
+      lock.unlock()
+    }
+    let process = try command(agent, dir, port)
+    let claude = agent == "Claude Code"
+    let finished = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .utility).async {
+      defer { finished.signal() }
+      do {
+        for _ in 0..<3 {
+          var slot = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+          for _ in 0..<300 {
+            if poll(&slot, 1, 100) > 0 { break }
+            self.lock.lock()
+            let ended = self.cancelled
+            self.lock.unlock()
+            if ended { return }
+          }
+          guard slot.revents & Int16(POLLIN) != 0 else { throw self.invalid }
+          let connection = accept(fd, nil, nil)
+          guard connection >= 0 else { throw self.invalid }
+          defer { close(connection) }
+          guard let model = try self.authorize(connection, prompt) else { continue }
+          self.lock.lock()
+          guard !self.cancelled else {
+            self.lock.unlock()
+            return
+          }
+          let task = Task.detached {
+            try await TextInference.generate(provider, prompt: prompt) { _ in }
+          }
+          self.inference = task
+          self.lock.unlock()
+          let done = DispatchSemaphore(value: 0)
+          Task {
+            defer { done.signal() }
+            do { try self.respond(connection, try await task.value, model, claude) } catch {
+              self.failed(error)
+            }
+          }
+          done.wait()
+          return
+        }
+        throw self.invalid
+      } catch { self.failed(error) }
+    }
+    defer {
+      stop()
+      process.waitUntilExit()
+      finished.wait()
+    }
+    do {
+      let answer = try talk(process, claude, dir, prompt)
+      guard !answer.isEmpty else { throw invalid }
+      return answer
+    } catch {
+      #if ORBIT_TEST
+        print("Agent error", error)
+      #endif
+      lock.lock()
+      let problem = failure
+      lock.unlock()
+      throw problem ?? (error as? ConnectError) ?? invalid
+    }
+  }
+  private func failed(_ error: Error) {
+    lock.lock()
+    failure = error
+    lock.unlock()
+    stop()
+  }
+  func answer(_ agent: String, _ provider: Provider, _ prompt: String) async throws -> String {
+    try await withTaskCancellationHandler(
+      operation: {
+        try await withCheckedThrowingContinuation { continuation in
+          DispatchQueue.global().asyncAfter(deadline: .now() + 380) { [weak self] in self?.stop() }
+          DispatchQueue.global(qos: .utility).async {
+            continuation.resume(with: Result { try self.perform(agent, provider, prompt) })
+          }
+        }
+      }, onCancel: { self.stop() })
+  }
+}

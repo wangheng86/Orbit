@@ -15,6 +15,11 @@ final class RecentBar:NSView {
     private var journal:RecentJournal?
     private weak var indexed:Node?
     private var stamp = Date()
+    var scanDate:Date {stamp}
+    func presentFilter(_ filter:RecentFilter) {
+        select(filter)
+        if filter.mode == .all {chooseMode()} else {run(filter)}
+    }
     private var applied:RecentFilter?
     private var message:String?
     private let sizes:[Int64] = [0,1_000_000,10_000_000,100_000_000,1_000_000_000]

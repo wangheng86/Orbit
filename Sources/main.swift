@@ -37,6 +37,13 @@ func symbol(_ name:String,_ x:Double,_ y:Double,_ size:Double,_ color:C) {
 final class MapView:NSView, NSToolbarDelegate {
     override var isFlipped:Bool { true }
     override var acceptsFirstResponder:Bool { true }
+    lazy var workspace = Workspace(self)
+    weak var agentMark:Node?
+    var agentNote=""
+    var agentBadge:NSButton {footer.agentBadge}
+    @objc func sharingSettings(){workspace.settings.show(5)}
+    @objc func returnFromDemo(){workspace.sharing.restorePresentation()}
+    private let askID = NSToolbarItem.Identifier("Orbit.Ask")
     var history = NavigationHistory()
     var root = Node("Orbit",[]) {
         didSet {
@@ -186,7 +193,7 @@ final class MapView:NSView, NSToolbarDelegate {
     @objc func up() {go(route.dropLast().last)}
 
     var source:URL?
-    var limited = !UserDefaults.standard.bool(forKey:"scanProtectedLocations")
+    var limited = !Preferences.store.bool(forKey:"scanProtectedLocations")
     var modeName:String {limited ? "受限扫描" : "完整扫描"}
     lazy var modes:NSSegmentedControl = {
         let control = NSSegmentedControl(labels:["受限","完整"],trackingMode:.selectOne,target:self,action:#selector(selectScanScope))
@@ -200,14 +207,13 @@ final class MapView:NSView, NSToolbarDelegate {
     }()
     private let modeID = NSToolbarItem.Identifier("Orbit.Scope")
     private let helpID = NSToolbarItem.Identifier("Orbit.Info")
-    private let help = NSPopover()
     func toolbarDefaultItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier] {
         if source == nil {return [.flexibleSpace,modeID,helpID,.space,openButton.itemIdentifier]}
         let items = toolbarAllowedItemIdentifiers(toolbar)
         return route.count > 1 ? items : Array(items.dropFirst())
     }
     func toolbarAllowedItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier] {
-        [back.itemIdentifier,pathID,.flexibleSpace,modeID,helpID,.space,reloadButton.itemIdentifier,openButton.itemIdentifier,.space,toggle.itemIdentifier]
+        [back.itemIdentifier,pathID,.flexibleSpace,modeID,helpID,askID,.space,reloadButton.itemIdentifier,openButton.itemIdentifier,.space,toggle.itemIdentifier]
     }
     private func showResultTools() {
         guard let bar = window?.toolbar, !bar.items.contains(where:{$0.itemIdentifier == pathID}) else {return}
@@ -215,6 +221,7 @@ final class MapView:NSView, NSToolbarDelegate {
         if let index = bar.items.firstIndex(where:{$0.itemIdentifier == openButton.itemIdentifier}) {
             bar.insertItem(withItemIdentifier:reloadButton.itemIdentifier,at:index)
         }
+        if let i = bar.items.firstIndex(where:{$0.itemIdentifier == helpID}) {bar.insertItem(withItemIdentifier:askID,at:i+1)}
         bar.insertItem(withItemIdentifier:.space,at:bar.items.count)
         bar.insertItem(withItemIdentifier:toggle.itemIdentifier,at:bar.items.count)
     }
@@ -267,6 +274,12 @@ final class MapView:NSView, NSToolbarDelegate {
         } else if id == modeID {
             item.label = "扫描范围"
             item.view = modes
+        } else if id == askID {
+            item.label = "询问 AI"
+            item.toolTip = "询问 AI（⇧⌘I）"
+            item.image = NSImage(systemSymbolName:"sparkles",accessibilityDescription:item.label)
+            item.target = self
+            item.action = #selector(askOrbit)
         } else if id == helpID {
             item.label = "权限说明"
             item.toolTip = "扫描范围与磁盘访问权限"
@@ -280,40 +293,14 @@ final class MapView:NSView, NSToolbarDelegate {
         guard !scanning else {modes.selectedSegment = limited ? 0 : 1;return}
         limited = modes.selectedSegment == 0
         if !CommandLine.arguments.contains("--check") {
-            UserDefaults.standard.set(!limited,forKey:"scanProtectedLocations")
+            Preferences.store.set(!limited,forKey:"scanProtectedLocations")
         }
         if source != nil {footer.status.stringValue = "已切换为" + modeName + "，重新扫描后更新结果"}
         needsDisplay = true
     }
     var elapsed = ""
-    @objc func permissions() {
-        if help.isShown {help.performClose(nil);return}
-        let controller = NSViewController()
-        let title = NSTextField(labelWithString:"扫描范围与权限")
-        title.font = .systemFont(ofSize:16,weight:.semibold)
-        let detail = NSTextField(wrappingLabelWithString:"""
-        受限扫描会跳过桌面、文稿、下载和应用容器等位置，统计可能偏小。
-
-        完整扫描会尝试读取更多目录，可能触发系统权限提示。需要时，在“隐私与安全”中为 Orbit 开启“完全磁盘访问权限”，然后重新打开应用。
-
-        切换范围仅影响下一次扫描，不会更改系统授权。两种扫描模式均为只读。只有在「待清理」中确认后才会移动或删除文件。
-        """)
-        detail.preferredMaxLayoutWidth = 296
-        let settings = NSButton(title:"打开系统设置…",target:self,action:#selector(openSettings))
-        let stack = NSStackView(views:[title,detail,settings])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.edgeInsets = NSEdgeInsets(top:18,left:18,bottom:18,right:18)
-        detail.widthAnchor.constraint(equalToConstant:296).isActive = true
-        controller.view = stack
-        controller.preferredContentSize = stack.fittingSize
-        help.behavior = .transient
-        help.contentViewController = controller
-        help.show(relativeTo:modes.bounds,of:modes,preferredEdge:.minY)
-    }
+    @objc func permissions() {workspace.settings.show(2)}
     @objc func openSettings() {
-        help.performClose(nil)
         let settings = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
         if !NSWorkspace.shared.open(settings) {
             NSWorkspace.shared.open(URL(fileURLWithPath:"/System/Applications/System Settings.app"))
@@ -421,6 +408,8 @@ final class MapView:NSView, NSToolbarDelegate {
                     self.panel.closePending()
                     self.panel.pending = afterCleanup ? self.panel.pending.restored(in:snapshot.root) : PendingList()
                     self.panel.refreshPending()
+                    self.workspace.didScan(snapshot)
+                    if firstScan {self.directoryMode = Preferences.store.bool(forKey:"OrbitFileMode") ? 1 : 0}
                     self.root = snapshot.root
                     self.trail.removeAll()
                     self.parentLists.removeAll()
@@ -659,7 +648,7 @@ final class MapView:NSView, NSToolbarDelegate {
     }
     func displayedRings()->[RingFrame] {
         let sum = panel.reviewing ? panel.review.chartSelection : panel.tally
-        let focus = sum.active ? nil : hover
+        let focus = sum.active ? nil : (hover ?? agentMark)
         if progress == 1 && focus == nil && !sum.hasItems && returnNode == nil {return frames}
         var result = [RingFrame]()
         for var old in departing {
@@ -718,7 +707,7 @@ final class MapView:NSView, NSToolbarDelegate {
     }
     func chart() {
         let sum = panel.reviewing ? panel.review.chartSelection : panel.tally
-        let focus = sum.active ? nil : hover
+        let focus = sum.active ? nil : (hover ?? agentMark)
         if recentMode != .all && current.size == 0 {
             let empty = recentMode == .small ? "没有小文件集中的目录" : current.countsEvents ? "没有匹配的目录事件" : current.countsFiles ? "没有匹配的变动文件" : "没有匹配的文件"
             label(empty,R(x:0,y:center.y-27,width:w,height:28),17,white,.semibold,.center)
@@ -732,6 +721,7 @@ final class MapView:NSView, NSToolbarDelegate {
             let reveal = 1-pow(1-t,3)
             let outer = inner+(ring.outer-ring.inner)*widthAvailable*reveal
             var opacity = ring.opacity*reveal
+            if let mark=agentMark,!ring.node.contains(mark),!mark.contains(ring.node){opacity *= 0.36}
             if lens,let focus,!focus.contains(ring.node),!ring.node.contains(focus) {opacity *= 0.42}
             wedge(ring.a,ring.b,inner,outer,resolved(lens ? ageInk(ring.node) : ring.ink).withAlphaComponent(opacity),
                   min(2.4,(ring.b-ring.a)*inner*2)*opacity)
@@ -897,6 +887,7 @@ final class Delegate:NSObject, NSApplicationDelegate {
               let icon = NSImage(contentsOf:url),icon.isValid else {return}
         NSApp.applicationIconImage = icon
     }
+    func applicationWillTerminate(_ notification:Notification) {view.workspace.disconnect()}
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
         view.panel.cleaning ? .terminateCancel : .terminateNow
     }
@@ -995,11 +986,29 @@ item.submenu?.insertItem(openItem,at:0)
 let reload = NSMenuItem(title:"重新扫描",action:#selector(MapView.refresh),keyEquivalent:"r")
 reload.target = view
 item.submenu?.insertItem(reload,at:1)
-let permissionItem = NSMenuItem(title:"扫描范围与权限…",action:#selector(MapView.permissions),keyEquivalent:",")
+let permissionItem = NSMenuItem(title:"设置…",action:#selector(MapView.orbitSettings),keyEquivalent:",")
 permissionItem.target = view
 item.submenu?.insertItem(permissionItem,at:2)
+let restoreMenu = actionsItem.submenu!.addItem(withTitle:"返回 AI 展示前的位置",action:#selector(MapView.returnFromDemo),keyEquivalent:"")
+restoreMenu.target=view
+let askMenu = item.submenu!.addItem(withTitle:"询问 AI…",action:#selector(MapView.askOrbit),keyEquivalent:"i")
+askMenu.keyEquivalentModifierMask = [.command,.shift]
+askMenu.target = view
+let editMenu = NSMenu(title:"编辑")
+for (title,action,key) in [("剪切","cut:","x"),("拷贝","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
+    editMenu.addItem(withTitle:title,action:NSSelectorFromString(action),keyEquivalent:key)
+}
+menu.addItem(withTitle:"编辑",action:nil,keyEquivalent:"").submenu=editMenu
 let toggleMenu = styles.addItem(withTitle:"显示或隐藏排行",action:#selector(MapView.toggleRanking),keyEquivalent:"\\")
 toggleMenu.target = view
+#if ORBIT_TEST
+if CommandLine.arguments.contains("--alpha-check") {
+    window.makeKeyAndOrderFront(nil)
+    DispatchQueue.main.async {Task { @MainActor in await AlphaCheck.run(view) }}
+    app.run()
+    exit(1)
+}
+#endif
 if CommandLine.arguments.contains("--check") {
     // A failed UI regression is a test result, not an application crash.
     func expect(_ condition:@autoclosure ()->Bool,line:Int = #line) {
@@ -1970,6 +1979,8 @@ if let i = CommandLine.arguments.firstIndex(of:"--scan"),i+1 < CommandLine.argum
     view.start(URL(fileURLWithPath:CommandLine.arguments[i+1]))
 }
 if view.source == nil && !view.scanning {view.welcome.play(reduceMotion:view.reduceMotion)}
+if Preferences.external {DispatchQueue.main.async {view.workspace.sharing.start()}}
 window.makeKeyAndOrderFront(nil)
+if Preferences.store.bool(forKey:"OrbitOpenAtStart") && !view.scanning {DispatchQueue.main.async {view.choose()}}
 app.activate(ignoringOtherApps:true)
 app.run()
