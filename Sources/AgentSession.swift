@@ -8,6 +8,9 @@ final class AgentSession: @unchecked Sendable {
   typealias Obj = Wire.Object
   // Read by the caller only after answer() completes.
   private(set) var resolvedModel: String?
+  private(set) var resolvedEffort: String?
+  let selection: CodexSelection
+  init(selection: CodexSelection = CodexSelection()) { self.selection = selection }
   private let lock = NSLock()
   private var child: Process?
   private var inference: Task<String, Error>?
@@ -579,7 +582,12 @@ final class AgentSession: @unchecked Sendable {
 extension AgentSession {
   // Fail closed on older servers that silently ignore isolation flags. The capability
   // probe has no user input. The real request carries neither model nor credentials.
-  private func codex(_ process: Process, _ prompt: String) throws -> String {
+  typealias CallSender = (Int?, String, Obj) throws -> Void
+  typealias NextMessage = () throws -> Obj
+  typealias Call = (Int, String, Obj) throws -> Obj
+  private func connected<T>(_ process: Process, _ body: (Call, CallSender, NextMessage) throws -> T)
+    throws -> T
+  {
     let input = (process.standardInput as! Pipe).fileHandleForWriting
     let output = (process.standardOutput as! Pipe).fileHandleForReading
     defer { try? input.close() }
@@ -594,7 +602,9 @@ extension AgentSession {
     func next() throws -> Obj {
       while buffer.firstIndex(of: 10) == nil {
         let data = output.availableData
-        guard !data.isEmpty, buffer.count < 4_194_304 else { throw invalid }
+        guard !data.isEmpty, buffer.count < 4_194_304 else {
+          throw ConnectError("Codex 会话中断或响应过大，请检查本机 Codex 运行状态。")
+        }
         buffer.append(data)
       }
       let end = buffer.firstIndex(of: 10)!
@@ -622,46 +632,111 @@ extension AgentSession {
       ])
     guard hello["result"] != nil else { throw invalid }
     try send(nil, "initialized", [:])
-    var options: Obj = [
-      "isolatedDynamicTools": true, "ephemeral": true, "dynamicTools": [], "environments": [],
-      "selectedCapabilityRoots": [], "useSearchMcp": false,
-    ]
-    let probe = try call(2, "thread/start", options)
-    guard let error = probe["error"] as? Obj, let message = error["message"] as? String,
-      message.contains("isolated dynamic tools require explicit baseInstructions")
-    else { throw ConnectError("当前 Codex 不支持独立无工具问答，请更新 Codex。") }
-    options["baseInstructions"] = "Answer the user using only the supplied text. No tools."
-    options["developerInstructions"] = "Explain file metadata only. Never perform actions."
-    guard let start = try call(3, "thread/start", options)["result"] as? Obj,
-      let thread = start["thread"] as? Obj, thread["ephemeral"] as? Bool == true,
-      let sandbox = start["sandbox"] as? Obj, sandbox["type"] as? String == "readOnly",
-      sandbox["networkAccess"] as? Bool == false, let tid = thread["id"] as? String
-    else { throw invalid }
-    if let model = start["model"] as? String, !model.isEmpty, model.count < 128,
-      !model.contains(where: { $0.isNewline })
-    {
-      resolvedModel = model
-    }
-    try send(4, "turn/start", ["threadId": tid, "input": [["type": "text", "text": prompt]]])
-    var result = ""
-    while true {
-      let msg = try next()
-      guard msg["error"] == nil else { throw invalid }
-      guard let method = msg["method"] as? String, let params = msg["params"] as? Obj,
-        params["threadId"] as? String == tid
-      else { continue }
-      if method == "item/started" || method == "item/completed" {
-        guard let item = params["item"] as? Obj, let type = item["type"] as? String,
-          ["userMessage", "agentMessage", "reasoning", "plan"].contains(type)
-        else { throw invalid }
-        if method == "item/completed", type == "agentMessage", let text = item["text"] as? String {
-          result = text
+    return try body(call, send, next)
+  }
+  func models() async throws -> CodexCatalog {
+    try await withTaskCancellationHandler(
+      operation: {
+        try await withCheckedThrowingContinuation { continuation in
+          DispatchQueue.global().asyncAfter(deadline: .now() + 20) { [weak self] in self?.stop() }
+          DispatchQueue.global(qos: .utility).async {
+            continuation.resume(
+              with: Result { () throws -> CodexCatalog in
+                let dir = URL(fileURLWithPath: "/private/tmp/orbit-catalog-" + UUID().uuidString)
+                try FileManager.default.createDirectory(
+                  at: dir, withIntermediateDirectories: false,
+                  attributes: [.posixPermissions: 0o700])
+                defer { try? FileManager.default.removeItem(at: dir) }
+                let process = try self.command("Codex", dir, 0)
+                defer {
+                  self.stop()
+                  process.waitUntilExit()
+                }
+                return try self.connected(process) { call, _, _ in try CodexCatalog.read(call) }
+              })
+          }
+        }
+      }, onCancel: { self.stop() })
+  }
+  private func codex(_ process: Process, _ prompt: String) throws -> String {
+    try connected(process) { call, send, next in
+      // Do not inherit a user's workspace write permissions for Orbit questions.
+      var options: Obj = [
+        "sandbox": "read-only", "approvalPolicy": "never", "allowProviderModelFallback": false,
+        "isolatedDynamicTools": true, "ephemeral": true, "dynamicTools": [], "environments": [],
+        "selectedCapabilityRoots": [], "useSearchMcp": false,
+      ]
+      let probe = try call(2, "thread/start", options)
+      guard let error = probe["error"] as? Obj, let message = error["message"] as? String,
+        message.contains("isolated dynamic tools require explicit baseInstructions")
+      else { throw ConnectError("当前 Codex 不支持独立无工具问答，请更新 Codex。") }
+      options["baseInstructions"] = "Answer the user using only the supplied text. No tools."
+      options["developerInstructions"] = "Explain file metadata only. Never perform actions."
+      if let model = selection.model { options["model"] = model }
+      if let effort = selection.effort { options["config"] = ["model_reasoning_effort": effort] }
+      let response = try call(3, "thread/start", options)
+      guard let start = response["result"] as? Obj else {
+        throw ConnectError("Codex 无法创建临时会话，请检查模型和思考强度是否可用。")
+      }
+      guard
+        let thread = start["thread"] as? Obj, thread["ephemeral"] as? Bool == true,
+        let sandbox = start["sandbox"] as? Obj, sandbox["type"] as? String == "readOnly",
+        sandbox["networkAccess"] as? Bool == false, let tid = thread["id"] as? String
+      else { throw ConnectError("Codex 未提供只读、禁止工具联网的临时会话。未发送问题。") }
+      resolvedEffort = start["reasoningEffort"] as? String
+      if let model = start["model"] as? String, !model.isEmpty, model.count < 128,
+        !model.contains(where: { $0.isNewline })
+      {
+        resolvedModel = model
+      }
+      guard selection.model == nil || selection.model == resolvedModel,
+        selection.effort == nil || selection.effort == resolvedEffort
+      else { throw ConnectError("Codex 未采用所选模型或思考强度。请重新选择，问题尚未发送。") }
+      try send(4, "turn/start", ["threadId": tid, "input": [["type": "text", "text": prompt]]])
+      var result = ""
+      while true {
+        let msg = try next()
+        guard msg["error"] == nil else { throw ConnectError("Codex 拒绝了本轮请求，请检查模型是否可用。") }
+        guard let method = msg["method"] as? String, let params = msg["params"] as? Obj,
+          params["threadId"] as? String == tid
+        else { continue }
+        if method == "error", params["willRetry"] as? Bool == false {
+          throw Self.turnError(params["error"])
+        }
+        if method == "item/started" || method == "item/completed" {
+          guard let item = params["item"] as? Obj, let type = item["type"] as? String,
+            ["userMessage", "agentMessage", "reasoning", "plan"].contains(type)
+          else { throw invalid }
+          if method == "item/completed", type == "agentMessage", let text = item["text"] as? String
+          {
+            result = text
+          }
+        }
+        if method == "turn/completed" {
+          let turn = params["turn"] as? Obj
+          guard turn?["status"] as? String == "completed" else {
+            throw Self.turnError(turn?["error"])
+          }
+          guard !result.isEmpty else { throw ConnectError("Codex 已结束本轮，但没有返回文本。") }
+          return result
         }
       }
-      if method == "turn/completed" {
-        guard (params["turn"] as? Obj)?["status"] as? String == "completed" else { throw invalid }
-        return result
-      }
+    }
+  }
+  static func turnError(_ raw: Any?) -> ConnectError {
+    let info = (raw as? Obj)?["codexErrorInfo"]
+    let code = info as? String ?? (info as? Obj)?.keys.first
+    switch code {
+    case "unauthorized": return ConnectError("Codex 登录已失效，请重新登录后重试。")
+    case "modelNotFound": return ConnectError("当前账号无法使用该模型，请切换模型。")
+    case "contextWindowExceeded": return ConnectError("上下文过长，请关闭上下文或清空对话。")
+    case "rateLimitExceeded", "serverOverloaded": return ConnectError("Codex 当前繁忙或达到速率限制，请稍后重试。")
+    case "usageLimitExceeded", "apiKeySpendLimitExceeded", "sessionBudgetExceeded",
+      "projectSpendLimitExceeded", "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded":
+      return ConnectError("Codex 可用额度不足，请在 Codex 中检查用量。")
+    case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected":
+      return ConnectError("Codex 网络连接中断，请检查网络或代理。")
+    default: return ConnectError("Codex 未完成本轮请求，请在 Codex 中检查服务状态。")
     }
   }
 }

@@ -31,7 +31,7 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 **扫描只读取目录和文件元数据。** 扫描和加入列表不会更改文件。**在「待清理」中确认后会真实移动或删除文件。** 扫描结果和列表保存在内存中，退出后清空。
 
-## Orbit 2.0 Beta 3
+## Orbit 2.0 Beta 4
 
 [已发布版本](https://github.com/wangheng86/Orbit/releases) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
 
@@ -46,6 +46,12 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 <img src="docs/images/first-question.png" width="900" alt="选中文件后直接在旭日图右侧选择助手并提问">
 
 「已选用」表示已选择问答助手。可选的「测试问答」会先征求同意，只发一条测试问题，可能消耗额度。「已登记」表示有本机注册记录。实际共享以当前已授权连接数为准。可在「AI 连接」移除各助手的接入，再关闭全部访问。此前版本的记录见 [Beta 1](docs/Beta-1.md)。
+
+### 在输入框里选用 Codex 模型
+
+使用 Codex 问答时，输入框底部的两个菜单可切换模型和思考强度。选项由本机 Codex 提供，切换模型后强度回到该模型默认值。选择「跟随 Codex」可恢复使用助手配置。选项只在当前 Orbit 进程内生效，不改 Codex 全局设置。切换选项不会提交问题，也不清空草稿。若助手无法按指定选项创建会话，Orbit 会在发送前停止。
+
+即使 Codex 的全局沙箱允许写入，Orbit 也会单独请求并核对只读临时会话，关闭动态工具及工具网络访问。模型服务本身仍可能联网。Beta 4 修复了此前继承其他沙箱模式时问答被拒绝的问题。
 
 ### 追问和显示
 
@@ -187,7 +193,7 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前分支版本为 **2.0.0-beta.3**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前分支版本为 **2.0.0-beta.4**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
 git clone --branch beta/2.0 https://github.com/wangheng86/Orbit.git

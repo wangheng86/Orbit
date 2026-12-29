@@ -23,7 +23,11 @@ class Echo(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             if self.path.endswith("/responses"):
-                assert body["model"] == "gpt-5"
+                if "模型切换样本" in str(body):
+                    assert body["model"] == "gpt-6.2-astra"
+                    assert body["reasoning"]["effort"] == "high"
+                else:
+                    assert body["model"] == "gpt-5"
                 if "追问样本" in str(body):
                     assert "首轮样本" in str(body) and "助手：ok" in str(body)
                 item = dict(
@@ -141,7 +145,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Echo) as server:
             "00000000-0000-4000-8000-000000000001"
         )
         (here / ".codex/config.toml").write_text(
-            f'model="gpt-5"\nmodel_provider="stub"\n[model_providers.stub]\nname="Stub"\nbase_url="{url}/v1"\nwire_api="responses"\n'
+            f'sandbox_mode="danger-full-access"\napproval_policy="never"\nmodel="gpt-5"\nmodel_provider="stub"\n[model_providers.stub]\nname="Stub"\nbase_url="{url}/v1"\nwire_api="responses"\n'
         )
         (here / ".dsh").mkdir()
         (here / ".dsh/test.json").write_text(

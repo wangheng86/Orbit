@@ -260,6 +260,40 @@ import AppKit
           w.questions.answer.string.contains("•  根据")
             && !w.questions.answer.string.contains("**根据"), "display markdown")
         shot(map.window!, "render")
+        let controls = w.questions.codex
+        for _ in 0..<250 where !controls.model.isEnabled { await wait(0.04) }
+        check(!controls.model.isHidden && controls.model.isEnabled, "model control")
+        w.questions.input.stringValue = "模型切换样本"
+        let priorHistory = w.questions.history
+        func select(_ menu: NSMenu?, _ value: String) {
+          guard let menu,
+            let index = menu.items.firstIndex(where: { $0.representedObject as? String == value })
+          else {
+            check(false, "missing option " + value)
+            return
+          }
+          menu.performActionForItem(at: index)
+        }
+        select(controls.modelMenu(), "gpt-6.2-astra")
+        select(controls.effortMenu(), "high")
+        controls.chooseEffort("invalid")
+        check(
+          controls.effective == CodexSelection(model: "gpt-6.2-astra", effort: "high")
+            && w.questions.task == nil && w.questions.history == priorHistory,
+          "model and effort selection")
+        check(
+          w.questions.send.imagePosition == .imageOnly && w.questions.send.title.isEmpty,
+          "icon send")
+        shot(map.window!, "picker")
+        w.questions.submit()
+        for _ in 0..<350 where w.questions.task != nil { await wait(0.04) }
+        check(w.questions.answer.string.contains("gpt-6.2-astra · 高"), "model and effort on answer")
+        select(controls.modelMenu(), "gpt-6.3-astra")
+        check(controls.choice.effort == nil, "new model resets effort")
+        controls.chooseModel(nil)
+        check(controls.effective == CodexSelection(), "reset overrides")
+        w.questions.clear()
+        print("PASS read-only override, model catalog, selection and effort")
         print("PASS direct send, followup and Markdown")
       }
       w.questions.close()
@@ -336,6 +370,9 @@ import AppKit
       w.ask(item)
       await wait(0.2)
       check(w.questions.window === map.window && map.panel.isHidden, "docked")
+      check(
+        w.questions.codex.model.isHidden && w.questions.codex.effort.isHidden,
+        "no Codex options for endpoint")
       shot(map.window!, "ask")
       w.questions.input.stringValue = "文件是什么？"
       w.questions.inspectMessage()

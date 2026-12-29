@@ -77,6 +77,9 @@ struct Evidence {
   let name = NSButton(checkboxWithTitle: "名称", target: nil, action: nil)
   let path = NSButton(checkboxWithTitle: "目录片段与应用线索", target: nil, action: nil)
   let context = NSButton(checkboxWithTitle: "附带追问上下文", target: nil, action: nil)
+  let codex = CodexControls()
+  private var usesCodex: Bool { profile?.native == true && profile?.agent == "Codex" }
+  private let composer = NSBox()
   let input = NSTextField()
   private let preview = RankPanel.actionButton("eye", "查看将发送的内容")
   let send = NSButton(title: "发送", target: nil, action: nil)
@@ -204,17 +207,37 @@ struct Evidence {
     input.action = #selector(submit)
     input.setAccessibilityLabel("问题")
     input.controlSize = .large
-    input.bezelStyle = .roundedBezel
-    send.bezelStyle = .rounded
-    send.controlSize = .large
-    send.title = "发送"
+    input.isBordered = false
+    input.drawsBackground = false
+    input.font = .systemFont(ofSize: 14)
+    composer.boxType = .custom
+    composer.borderWidth = 1
+    composer.cornerRadius = 16
+    composer.borderColor = .separatorColor
+    composer.fillColor = .controlBackgroundColor
+    send.isBordered = false
+    send.imagePosition = .imageOnly
+    setSending(false)
     status.font = .systemFont(ofSize: 12)
     status.textColor = .secondaryLabelColor
     status.lineBreakMode = .byTruncatingTail
     for v: NSView in [
       title, back, gear, erase, save, pin, provider, heading, icon, info, divider, edge, chat,
-      intro, setup, name, path, context, input, send, preview, status,
+      intro, setup, name, path, context, composer, input, codex.model, codex.effort, send, preview,
+      status,
     ] { addSubview(v) }
+  }
+  private func setSending(_ active: Bool) {
+    let label = active ? "停止" : "发送"
+    send.title = ""
+    send.toolTip = label
+    send.setAccessibilityLabel(label)
+    send.image = NSImage(
+      systemSymbolName: active ? "stop.circle.fill" : "arrow.up.circle.fill",
+      accessibilityDescription: label)?.withSymbolConfiguration(
+        .init(pointSize: 25, weight: .medium))
+    send.imagePosition = .imageOnly
+    send.contentTintColor = .labelColor
   }
   required init?(coder: NSCoder) { fatalError() }
   override func draw(_ dirtyRect: NSRect) {
@@ -238,7 +261,7 @@ struct Evidence {
     info.frame = R(x: 19, y: 122, width: x - 38, height: 64)
     let y = 128 + min(64, ceil(info.cell?.cellSize(forBounds: info.bounds).height ?? 50))
     divider.frame = R(x: 18, y: y, width: x - 36, height: 1)
-    let bottom = h - 113
+    let bottom = h - (usesCodex ? 149 : 118)
     edge.frame = R(x: 18, y: bottom, width: x - 36, height: 1)
     chat.frame = R(x: 10, y: y + 1, width: x - 20, height: max(0, bottom - y - 3))
     answer.setFrameSize(
@@ -258,13 +281,18 @@ struct Evidence {
     path.frame = R(x: 82, y: bottom + 7, width: 88, height: 23)
     context.frame = R(x: 174, y: bottom + 7, width: x - 213, height: 23)
     preview.frame = R(x: x - 43, y: bottom + 5, width: 28, height: 26)
-    input.frame = R(x: 16, y: h - 78, width: x - 116, height: 35)
-    send.frame = R(x: x - 96, y: h - 79, width: 82, height: 37)
+    composer.frame = R(x: 12, y: bottom + 34, width: x - 24, height: h - bottom - 67)
+    input.frame = R(x: 25, y: bottom + 46, width: x - (usesCodex ? 50 : 88), height: 26)
+    let modelWidth = min(142, x - 179)
+    codex.model.frame = R(x: 24, y: h - 71, width: modelWidth, height: 29)
+    codex.effort.frame = R(x: 28 + modelWidth, y: h - 71, width: x - modelWidth - 89, height: 29)
+    send.frame = R(x: x - 55, y: h - (usesCodex ? 76 : 77), width: 37, height: 37)
     status.frame = R(x: 19, y: h - 34, width: x - 36, height: 22)
     status.toolTip = status.stringValue
   }
   func refreshChat() {
     let ready = w.enabled && profile != nil
+    codex.update(visible: ready && usesCodex && superview != nil, busy: task != nil)
     let started = !turns.isEmpty || task != nil
     chat.isHidden = !started
     intro.isHidden = started
@@ -312,6 +340,7 @@ struct Evidence {
   @objc func close() {
     guard let host = w.map.divider, host.chat === self else { return }
     stop()
+    codex.update(visible: false, busy: false)
     host.chat = nil
     removeFromSuperview()
     host.arrange()
@@ -365,7 +394,11 @@ struct Evidence {
       profile = Provider.current
     }
     provider.removeAllItems()
-    for (i, s) in services.enumerated() { provider.addItem(withTitle: "\(i+1) · " + s.title) }
+    for (i, s) in services.enumerated() {
+      let label = s.native ? s.name : s.title
+      provider.addItem(withTitle: label + " · " + String(i + 1))
+      provider.lastItem?.title = label
+    }
     if let i = services.firstIndex(where: { $0.id == profile?.id }) { provider.selectItem(at: i) }
     icon.image = NSImage(
       systemSymbolName: target?.folder == true ? "folder.fill" : "doc.fill",
@@ -436,7 +469,7 @@ struct Evidence {
     runID = UUID()
     task?.cancel()
     task = nil
-    send.title = "发送"
+    setSending(false)
     transcript()
     status.stringValue = "已停止"
   }
@@ -518,7 +551,7 @@ struct Evidence {
   func start(_ profile: Provider, _ text: String, _ question: String) {
     let id = UUID()
     runID = id
-    send.title = "停止"
+    setSending(true)
     output = ""
     transcript((question, ""))
     intro.isHidden = true
@@ -526,13 +559,13 @@ struct Evidence {
     prompts.forEach { $0.isHidden = true }
     status.stringValue = "正在等待回答…"
     let include = context.state == .on || exchanges.isEmpty
-    let session = AgentSession()
+    let session = AgentSession(selection: usesCodex ? codex.effective : CodexSelection())
     task = Task { [weak self] in
-      guard let self else { return }
+      guard let self, self.runID == id, !Task.isCancelled else { return }
       defer {
         if self.runID == id {
           self.task = nil
-          self.send.title = "发送"
+          self.setSending(false)
           self.refreshChat()
         }
       }
@@ -547,7 +580,10 @@ struct Evidence {
         }
         guard self.runID == id, self.w.enabled else { return }
         self.remember(question, value, includingPrevious: include)
-        self.turns.append((question, value, session.resolvedModel))
+        let details = session.resolvedModel.map {
+          $0 + (session.resolvedEffort.map { " · " + CodexSelection.title($0) } ?? "")
+        }
+        self.turns.append((question, value, details))
         if self.turns.count > 12 { self.turns.removeFirst() }
         self.transcript()
         self.w.settings.verified = profile
@@ -570,5 +606,6 @@ struct Evidence {
         self.w.record("问答失败")
       }
     }
+    refreshChat()
   }
 }
