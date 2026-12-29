@@ -5,6 +5,7 @@ import AppKit
 final class Tally {
     let active:Bool
     init(active:Bool = false) {self.active = active}
+    var selectingAll = false
     var anchor:Int?
     var rows = IndexSet()
     var amount = 0
@@ -56,14 +57,53 @@ final class Tally {
 }
 
 extension RankPanel {
-    @objc func toggleSum() {
-        setSum(!tally.active)
-        if tally.active {window?.makeFirstResponder(rows)}
+    private var allSelected:Bool {
+        guard let map,tally.hasItems else {return false}
+        return tally.rows.count == map.rowCount && (!map.fileMode || map.files?.finished == true)
+    }
+    func updateSelectAll() {
+        guard let map else {return}
+        selectAllBox.isEnabled = map.rowCount > 0 || (map.fileMode && map.files?.finished == false)
+        selectAllBox.state = tally.selectingAll ? .mixed : allSelected ? .on : tally.hasItems ? .mixed : .off
+        selectAllBox.toolTip = tally.selectingAll || allSelected ? "取消全选（Esc）" : "全选当前列表（⌘A）"
+    }
+    @objc func toggleAllRows() {
+        if allSelected || tally.selectingAll {setSum(false)}
+        else {selectAllRows()}
+    }
+    func selectAllRows() {
+        guard !allSelected,!tally.selectingAll,!reviewing,selectAllBox.isEnabled else {return}
+        window?.makeFirstResponder(rows)
+        rows.deselectAll(nil)
+        setSum(true)
+        tally.selectingAll = true
+        selectNextBatch()
+    }
+    // File rankings are lazy. Yield between batches so Escape and navigation can cancel.
+    private func selectNextBatch() {
+        guard let map else {return}
+        if map.scanning {setSum(false);return}
+        let limit = tally.rows.count+2048
+        if map.fileMode {map.files?.load(limit)}
+        let end = min(limit,map.rowCount)
+        tally.replace(IndexSet(integersIn:0..<end),lookup:map.rankedNode)
+        if end < map.rowCount || (map.fileMode && map.files?.finished == false) {
+            DispatchQueue.main.async { [weak self,weak batch = tally] in
+                guard let self,let batch,self.tally === batch,batch.selectingAll else {return}
+                self.selectNextBatch()
+            }
+        } else {
+            tally.selectingAll = false
+            if !tally.hasItems {setSum(false);return}
+            tally.anchor = 0
+        }
+        if rows.numberOfRows != map.rowCount {rows.noteNumberOfRowsChanged()}
+        updateTally()
     }
     func setSum(_ active:Bool) {
+        rows.clearIconHover()
         tally = Tally(active:active)
-        sumButton.title = active ? "完成" : "选择"
-        sumButton.toolTip = active ? "完成并清除选择" : map?.current.tallyHint ?? "连续拖选多项，查看合计占用"
+        if !active {rows.deselectAll(nil)}
         map?.clearFocus()
         updateTally()
     }
@@ -73,14 +113,15 @@ extension RankPanel {
     }
     private func updateTally() {
         guard let map else {return}
-        let canAdd = tally.hasItems && !map.current.directoryReport
+        updateSelectAll()
+        let canAdd = tally.hasItems && !tally.selectingAll && !map.current.directoryReport
         if addSelection.isHidden == canAdd {
             addSelection.isHidden = !canAdd
             timeMenu.isHidden = canAdd || map.current.directoryReport
             needsLayout = true
         }
         if tally.active {
-            summary.stringValue = tally.hasItems ? "已选 \(tally.rows.count) 项 · "+map.current.formatted(tally.amount) : "拖选多项"
+            summary.stringValue = tally.selectingAll ? "正在全选 · \(tally.rows.count) 项" : "已选 \(tally.rows.count) 项 · "+map.current.formatted(tally.amount)
             summary.toolTip = summary.stringValue+(map.current.countsEvents ? "，仅合计可归属的事件" : map.current.countsFiles ? "，合计不同的变动文件" : "，仅合计已统计占用")
         } else {
             summary.toolTip = nil
@@ -92,6 +133,7 @@ extension RankPanel {
     }
     func beginRange(_ index:Int,extend:Bool) {
         guard let map,map.rankedNode(index) != nil else {return}
+        if tally.selectingAll {setSum(false)}
         if !tally.active {setSum(true)}
         let start = extend ? tally.anchor ?? index : index
         tally.gesture = Tally.Gesture(base:tally.rows,start:start,
@@ -115,8 +157,9 @@ extension RankPanel {
         if cancel {
             tally.anchor = g.oldAnchor
             tally.replace(g.base,lookup:map.rankedNode)
-            updateTally()
         }
+        if !tally.hasItems {setSum(false)}
+        else if cancel {updateTally()}
     }
     func cancelSelection()->Bool {
         if tally.gesture != nil {endDrag(cancel:true);return true}

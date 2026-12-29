@@ -92,7 +92,7 @@ extension RankPanel {
         }
     }
     func targets(_ node:Node?)->[Node] {
-        guard let map,!map.scanning,!cleaning,!reviewing else {return []}
+        guard let map,!map.scanning,!cleaning,!reviewing,!tally.selectingAll else {return []}
         if tally.hasItems && (node == nil || node.map(tally.contains) == true) {
             return tally.rows.compactMap(map.rankedNode)
         }
@@ -134,12 +134,14 @@ extension RankPanel {
     @objc func undoPending() {guard !cleaning else {return};pending.undo();refreshPending()}
     @objc func openPending() {
         guard let map,!cleaning,!map.scanning else {return}
+        if tally.selectingAll {setSum(false)}
         if map.recentScope != nil || map.recent.loading {
             map.recent.modes.selectedSegment = 0
             map.recent.chooseMode()
         }
         map.clearFocus()
         if map.divider?.shown == false {map.divider?.setShown(true,animated:false)}
+        tray.setHover(false)
         review.isHidden = false
         window?.makeFirstResponder(review.table)
         refreshPending()
@@ -169,6 +171,7 @@ extension RankPanel {
         let target = PendingReceiver(frame:dock)
         receiver = target
         host.addSubview(target)
+        tray.setHover(false)
         tray.isHidden = true
         target.present(self,origin:host.convert(point,from:nil))
         return true
@@ -183,12 +186,23 @@ extension RankPanel {
     }
 }
 
+// Only files carry chart colours. The outline box uses system blue for interaction.
+private func cartonSymbol(size:CGFloat = 20)->NSImageView {
+    let icon = NSImageView()
+    icon.image = NSImage(systemSymbolName:"shippingbox",accessibilityDescription:nil)
+    icon.symbolConfiguration = .init(pointSize:size,weight:.regular)
+    icon.imageScaling = .scaleProportionallyUpOrDown
+    icon.contentTintColor = .secondaryLabelColor
+    icon.setAccessibilityElement(false)
+    return icon
+}
+
 // OrbitSplit has a bottom-left origin. Grow only the upper edge, moving the
 // actual destination with the glass so invisible space never accepts a drop.
 final class PendingReceiver:NSView {
     weak var panel:RankPanel?
     private let glass = NSGlassEffectView()
-    private let icon = NSImageView()
+    let icon = cartonSymbol(size:40)
     private let caption = NSTextField(labelWithString:"")
     private let detail = NSTextField(labelWithString:"")
     private let cargo = NSImageView()
@@ -215,8 +229,6 @@ final class PendingReceiver:NSView {
         let content = NSView(frame:bounds)
         glass.contentView = content
         addSubview(glass)
-        let theme = panel.map?.colors.theme ?? .standard
-        icon.contentTintColor = panel.map?.resolved(theme.branch(theme.hues[0]))
         caption.font = .systemFont(ofSize:14,weight:.semibold)
         detail.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
         detail.textColor = .secondaryLabelColor
@@ -226,7 +238,7 @@ final class PendingReceiver:NSView {
         }
         for f in [caption,detail] {f.alignment = .center}
         for v:NSView in [icon,caption,detail] {content.addSubview(v)}
-        for v in [icon,cargo] {v.imageScaling = .scaleProportionallyUpOrDown}
+        cargo.imageScaling = .scaleProportionallyUpOrDown
         setInside(false)
         animate(to:Self.position(origin,in:host.bounds,dock:dock).height)
     }
@@ -241,11 +253,13 @@ final class PendingReceiver:NSView {
         // Keep the label legible on short drags. Fade details before folding.
         let spread = smooth((height-dock.height)/90)
         let mid = bounds.midY
-        let size = 17+21*spread
-        let x = bounds.midX-80*(1-smooth((spread-0.48)/0.52))
-        let y = mid+26*smooth(spread/0.65)
+        let rest = PendingTray.cartonFrame
+        let size = rest.width+(48-rest.width)*spread
+        let x = rest.midX+(bounds.midX-rest.midX)*smooth((spread-0.18)/0.82)
+        let y = mid+29*spread
         icon.frame = R(x:x-size/2,y:y-size/2,width:size,height:size)
-        caption.frame = R(x:12*(1-spread),y:mid-11-20*spread,width:bounds.width,height:22)
+        let inset = (rest.maxX+8)*(1-spread)
+        caption.frame = R(x:inset,y:mid-11-25*spread,width:bounds.width-inset,height:22)
         detail.frame = R(x:0,y:caption.frame.minY-21,width:bounds.width,height:18)
         detail.alphaValue = smooth((height-92)/38)
         if closing {
@@ -315,12 +329,12 @@ final class PendingReceiver:NSView {
         unregisterDraggedTypes()
         setInside(false)
         caption.stringValue = drop == nil ? "待清理" : "已加入待清理"
-        if drop != nil || panel?.pending.entries.isEmpty == false {icon.image = NSImage(systemSymbolName:"shippingbox.fill",accessibilityDescription:nil)}
         animate(to:dock.height)
     }
     private func setInside(_ value:Bool) {
         inside = value
-        icon.image = NSImage(systemSymbolName:value ? "shippingbox.fill" : "shippingbox",accessibilityDescription:nil)
+        icon.contentTintColor = value || drop != nil ? .systemBlue : .secondaryLabelColor
+        if value,panel?.map?.reduceMotion == false {icon.addSymbolEffect(.bounce)}
         caption.stringValue = value ? "松开加入待清理" : "拖到这里加入待清理"
     }
     func canReceive(at point:P)->Bool {
@@ -329,7 +343,10 @@ final class PendingReceiver:NSView {
     override func draggingEntered(_ sender:NSDraggingInfo)->NSDragOperation {draggingUpdated(sender)}
     override func draggingUpdated(_ sender:NSDraggingInfo)->NSDragOperation {
         guard let host = superview,panel?.acceptsPending(sender) == true else {return []}
-        let eligible = canReceive(at:host.convert(sender.draggingLocation,from:nil))
+        return updateTarget(at:host.convert(sender.draggingLocation,from:nil))
+    }
+    func updateTarget(at point:P)->NSDragOperation {
+        let eligible = canReceive(at:point)
         if eligible != inside {setInside(eligible)}
         return eligible ? .copy : []
     }
@@ -374,9 +391,11 @@ final class PendingTray:NSButton {
             if self.panel?.pending.entries.isEmpty == false {self.symbol.addSymbolEffect(.bounce)}
         }
     }
-    private let symbol = NSImageView()
+    static let cartonFrame = R(x:8,y:12,width:24,height:24)
+    let symbol = cartonSymbol()
+    let countLabel = NSTextField(labelWithString:"")
     private let heading = NSTextField(labelWithString:"待清理")
-    private let detail = NSTextField(labelWithString:"")
+    let detail = NSTextField(labelWithString:"")
     private let arrow = NSImageView()
     func setup(_ panel:RankPanel) {
         self.panel = panel
@@ -385,34 +404,49 @@ final class PendingTray:NSButton {
         isBordered = false
         title = ""
         line.boxType = .separator
-        heading.font = .systemFont(ofSize:14,weight:.medium)
-        detail.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
+        heading.font = .systemFont(ofSize:14,weight:.semibold)
+        countLabel.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
+        countLabel.textColor = .secondaryLabelColor
+        countLabel.lineBreakMode = .byTruncatingTail
         detail.alignment = .right
-        detail.textColor = .secondaryLabelColor
         detail.lineBreakMode = .byTruncatingTail
+        addTrackingArea(NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeInKeyWindow,.mouseEnteredAndExited],owner:self))
         arrow.image = NSImage(systemSymbolName:"chevron.right",accessibilityDescription:nil)
         arrow.contentTintColor = .tertiaryLabelColor
-        symbol.imageScaling = .scaleProportionallyUpOrDown
-        for v:NSView in [line,symbol,heading,detail,arrow] {addSubview(v)}
+        for v:NSView in [line,symbol,heading,countLabel,detail,arrow] {addSubview(v)}
         update(0,0)
     }
     override var isFlipped:Bool {true}
     override func hitTest(_ point:P)->NSView? {super.hitTest(point) == nil ? nil : self}
+    override func mouseEntered(with event:NSEvent) {setHover(true)}
+    override func mouseExited(with event:NSEvent) {setHover(false)}
+    func setHover(_ active:Bool) {
+        let highlight = active && panel?.reviewing == false && panel?.receiver == nil
+        symbol.contentTintColor = highlight ? .systemBlue : .secondaryLabelColor
+        arrow.contentTintColor = highlight ? .systemBlue : .tertiaryLabelColor
+    }
     override func layout() {
         super.layout()
         let w = bounds.width
         line.frame = R(x:0,y:0,width:w,height:1)
-        symbol.frame = R(x:3,y:16,width:20,height:20)
-        heading.frame = R(x:30,y:16,width:59,height:21)
-        detail.frame = R(x:90,y:18,width:max(0,w-115),height:19)
-        arrow.frame = R(x:w-16,y:18,width:11,height:15)
+        symbol.frame = Self.cartonFrame
+        heading.frame = R(x:40,y:15,width:48,height:21)
+        arrow.frame = R(x:w-18,y:17,width:11,height:15)
+        let end = w-26
+        let countWidth = min(ceil(countLabel.intrinsicContentSize.width)+6,max(0,end-91-6-88))
+        countLabel.frame = R(x:91,y:16,width:countWidth,height:19)
+        let start = countLabel.isHidden ? 91 : countLabel.frame.maxX+6
+        detail.frame = R(x:start,y:countLabel.isHidden ? 16 : 15,width:max(0,end-start),height:21)
     }
     func update(_ count:Int,_ size:Int) {
-        let theme = panel?.map?.colors.theme ?? .standard
-        symbol.contentTintColor = count == 0 ? .secondaryLabelColor : panel?.map?.resolved(theme.branch(theme.hues[0]))
-        symbol.image = NSImage(systemSymbolName:count == 0 ? "shippingbox" : "shippingbox.fill",accessibilityDescription:nil)
-        detail.stringValue = count == 0 ? "拖到这里" : "\(count) 项 · "+bytes(size)
-        setAccessibilityLabel("待清理，"+detail.stringValue)
+        let empty = count == 0
+        countLabel.isHidden = empty
+        countLabel.stringValue = empty ? "" : count.formatted()+" 项"
+        detail.stringValue = empty ? "拖入项目或按 ⌘⌫" : bytes(size)
+        detail.font = empty ? .systemFont(ofSize:12) : .monospacedDigitSystemFont(ofSize:14,weight:.semibold)
+        detail.textColor = empty ? .secondaryLabelColor : .labelColor
+        needsLayout = true
+        setAccessibilityLabel(empty ? "待清理，列表为空" : "待清理，"+countLabel.stringValue+"，"+detail.stringValue)
         toolTip = "拖入文件或文件夹，也可选中后按 ⌘⌫。点击查看待清理列表。"
     }
 }
@@ -432,7 +466,8 @@ extension MapView:NSDraggingSource {
         data.setString("preview",forType:PendingTray.typeID)
         let item = NSDraggingItem(pasteboardWriter:data)
         let p = point(event)
-        let icon = NSImage(systemSymbolName:"shippingbox.fill",accessibilityDescription:nil)!
+        let glyph = nodes.count > 1 ? "doc.on.doc.fill" : nodes.first?.folder == true ? "folder.fill" : "doc.fill"
+        let icon = NSImage(systemSymbolName:glyph,accessibilityDescription:nil)!
         item.setDraggingFrame(R(x:p.x-15,y:p.y-15,width:30,height:30),contents:icon)
         let session = beginDraggingSession(with:[item],event:event,source:self)
         session.draggingFormation = .none
@@ -446,10 +481,11 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
     let previous = RankPanel.actionButton("chevron.left","返回排行")
     let heading = NSTextField(labelWithString:"待清理")
     let clear = NSButton(title:"清空列表",target:nil,action:nil)
-    let packageIcon = NSImageView()
+    let packageIcon = cartonSymbol(size:52)
     let amount = NSTextField(labelWithString:"")
     let caption = NSTextField(labelWithString:"")
-    let empty = NSTextField(labelWithString:"在排行或旭日图上右键加入项目\n也可以拖到「待清理」或按 ⌘⌫")
+    let emptyTitle = NSTextField(labelWithString:"还没有待清理的项目")
+    let empty = NSTextField(labelWithString:"返回排行，将项目拖到下方的纸箱\n或选中后按 ⌘⌫ 加入")
     let note = NSTextField(labelWithString:"")
     let trash = NSButton(title:"移入废纸篓…",target:nil,action:nil)
     private(set) var confirmation:CleanupConfirmation?
@@ -458,7 +494,6 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
     var selection = Tally(active:true)
     var focus:Tally?
     var chartSelection:Tally {focus ?? selection}
-    var segments:[(Double,Double,C)] = []
     override var isFlipped:Bool {true}
     func setup(_ panel:RankPanel) {
         self.panel = panel
@@ -478,10 +513,14 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         }
         empty.maximumNumberOfLines = 2
         empty.lineBreakMode = .byWordWrapping
-        amount.font = .monospacedDigitSystemFont(ofSize:28,weight:.semibold)
+        emptyTitle.font = .systemFont(ofSize:16,weight:.semibold)
+        emptyTitle.alignment = .center
+        amount.font = .monospacedDigitSystemFont(ofSize:20,weight:.semibold)
         amount.textColor = .labelColor
-        packageIcon.imageScaling = .scaleProportionallyUpOrDown
-        packageIcon.contentTintColor = .controlAccentColor
+        amount.alignment = .right
+        caption.alignment = .left
+        caption.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
+        caption.lineBreakMode = .byTruncatingMiddle
         table.headerView = nil
         table.style = .inset
         table.rowHeight = 66
@@ -506,19 +545,12 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         }
         trash.contentTintColor = .controlAccentColor
         alternate.contentTintColor = .systemRed
-        for v:NSView in [previous,heading,clear,packageIcon,amount,caption,scroll,empty,note,trash,alternate] {addSubview(v)}
+        for v:NSView in [previous,heading,clear,packageIcon,amount,caption,scroll,emptyTitle,empty,note,trash,alternate] {addSubview(v)}
     }
     override func draw(_ dirtyRect:NSRect) {
         panelSurface.setFill()
         bounds.fill()
-        let center = P(x:bounds.midX,y:84)
-        for (start,end,color) in segments {
-            let arc = NSBezierPath()
-            arc.appendArc(withCenter:center,radius:28,startAngle:start,endAngle:end)
-            arc.lineWidth = 4
-            color.setStroke()
-            arc.stroke()
-        }
+        guard !scroll.isHidden else {return}
         NSColor.separatorColor.setFill()
         for y in [scroll.frame.minY,scroll.frame.maxY] {R(x:18,y:y,width:bounds.width-36,height:0.5).fill()}
     }
@@ -529,12 +561,18 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         previous.frame = R(x:9,y:13,width:32,height:32)
         heading.frame = R(x:42,y:16,width:130,height:28)
         clear.frame = R(x:w-90,y:14,width:78,height:30)
-        packageIcon.frame = R(x:w/2-16,y:68,width:32,height:32)
-        amount.frame = R(x:10,y:119,width:w-20,height:38)
-        caption.frame = R(x:10,y:157,width:w-20,height:22)
-        scroll.frame = R(x:0,y:190,width:w,height:max(0,h-286))
+        if scroll.isHidden {
+            packageIcon.frame = R(x:w/2-32,y:h/2-79,width:64,height:64)
+            emptyTitle.frame = R(x:8,y:h/2+2,width:w-16,height:24)
+            empty.frame = R(x:8,y:h/2+33,width:w-16,height:48)
+            return
+        }
+        packageIcon.frame = R(x:22,y:61,width:24,height:24)
+        let valueWidth = min(ceil(amount.intrinsicContentSize.width)+8,w-166)
+        amount.frame = R(x:w-18-valueWidth,y:60,width:valueWidth,height:29)
+        caption.frame = R(x:54,y:65,width:amount.frame.minX-60,height:21)
+        scroll.frame = R(x:0,y:105,width:w,height:max(0,h-201))
         table.sizeLastColumnToFit()
-        empty.frame = R(x:8,y:scroll.frame.midY-25,width:w-16,height:58)
         note.frame = R(x:12,y:h-83,width:w-24,height:19)
         let gap:CGFloat = 8
         let width = floor((w-32-gap)/2)
@@ -547,25 +585,17 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         selection = Tally(active:true)
         selection.replace(IndexSet(integersIn:items.indices)){items[$0]}
         focus = nil
-        segments = []
-        if let map = panel.map {
-            let theme = map.colors.theme
-            packageIcon.contentTintColor = items.isEmpty ? .secondaryLabelColor : map.resolved(theme.branch(theme.hues[0]))
-            var angle = -90.0
-            for node in items {
-                let span = 360 * Double(node.size) / Double(max(1,selection.amount))
-                let gap = items.count > 1 ? min(2,span/5) : 0
-                if span > 0 {segments.append((angle+gap,angle+span-gap,map.color(node)))}
-                angle += span
-            }
-        }
-        needsDisplay = true
         let count = panel.pending.entries.count
+        let isEmpty = count == 0
         amount.stringValue = bytes(selection.amount)
-        caption.stringValue = "已勾选 \(items.count) / \(count) 项 · 合计占用"
-        packageIcon.image = NSImage(systemSymbolName:count == 0 ? "shippingbox" : "shippingbox.fill",accessibilityDescription:"待清理")
-        clear.isEnabled = count>0
-        empty.isHidden = count>0
+        caption.stringValue = "已选 \(items.count.formatted()) / \(count.formatted()) 项"
+        amount.setAccessibilityLabel("已勾选项目占用 "+amount.stringValue)
+        clear.isEnabled = !isEmpty
+        for v:NSView in [clear,amount,caption,scroll,note,trash,alternate] {v.isHidden = isEmpty}
+        emptyTitle.isHidden = !isEmpty
+        empty.isHidden = !isEmpty
+        needsDisplay = true
+        needsLayout = true
         trash.isEnabled = !items.isEmpty && !panel.cleaning && panel.map?.scanning == false
         alternate.isEnabled = trash.isEnabled
         note.stringValue = items.isEmpty ? "勾选要处理的项目" : "选择操作后，在弹窗中长按确认"
@@ -647,6 +677,7 @@ final class PendingRow:NSView {
         amount.alignment = .right
         for f in [path,name] {f.lineBreakMode = .byTruncatingMiddle}
         for b in [check,remove,finder] {b.target = self;b.action = #selector(act(_:))}
+        finder.contentTintColor = .secondaryLabelColor
         remove.contentTintColor = .secondaryLabelColor
         for v:NSView in [check,icon,name,path,amount,finder,remove] {addSubview(v)}
     }
@@ -770,7 +801,7 @@ final class PendingFlight:NSView {
             badge.alignment = .center
             badge.textColor = .white
             badge.wantsLayer = true
-            badge.layer?.backgroundColor = C.systemBlue.cgColor
+            badge.layer?.backgroundColor = C.darkGray.cgColor
             badge.layer?.cornerRadius = 9
             badge.layer?.masksToBounds = true
             badge.frame = R(x:37,y:34,width:count < 10 ? 18 : 30,height:18)

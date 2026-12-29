@@ -109,7 +109,6 @@ final class Node {
     var smallGroups:Bool {report == .smallGroups}
     var directoryReport:Bool {report != .space}
     var countName:String {countsFiles ? "变动文件数" : "事件数"}
-    var tallyHint:String {countsFiles || countsEvents ? "连续拖选多项，查看合计"+countName : "连续拖选多项，查看合计占用"}
     var summaryRow:Bool {directoryReport && !folder && groupStart == nil}
     var smallCount:UInt64 {
         guard smallGroups,let storage else {return 0}

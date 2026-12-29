@@ -37,19 +37,32 @@ final class RankingTable:NSTableView {
         if map.hover !== n {map.hover = n; map.needsDisplay = true}
         map.inspector.request(cell,in:map,immediate:immediate)
     }
+    private weak var hoveredIcon:RankCell?
+    func clearIconHover() {
+        hoveredIcon?.previewCheck(false)
+        hoveredIcon = nil
+    }
+    func iconCell(at point:NSPoint)->RankCell? {
+        let index = row(at:point)
+        guard index >= 0,let cell = view(atColumn:0,row:index,makeIfNecessary:false) as? RankCell,
+              cell.icon.frame.insetBy(dx:-4,dy:-4).contains(cell.convert(point,from:self)) else {return nil}
+        return cell
+    }
     private var startPoint:NSPoint?
     private var selectingWithMouse = false
     override func mouseDown(with event:NSEvent) {
         selectingWithMouse = false
         startPoint = event.locationInWindow
-        let index = row(at:convert(event.locationInWindow,from:nil))
-        guard let panel,index>=0,panel.tally.active || event.modifierFlags.contains(.command) else {
+        let point = convert(event.locationInWindow,from:nil)
+        let index = row(at:point)
+        let modified = !event.modifierFlags.intersection([.command,.shift]).isEmpty
+        guard let panel,index>=0,panel.tally.active || modified || iconCell(at:point) != nil else {
             super.mouseDown(with:event);return
         }
         selectingWithMouse = true
         let prior = selectedRow
         window?.makeFirstResponder(self)
-        if !panel.tally.active,let map = panel.map,map.rankedNode(prior) != nil {
+        if modified,!panel.tally.active,let map = panel.map,map.rankedNode(prior) != nil {
             panel.setSum(true)
             panel.tally.replace(IndexSet(integer:prior),lookup:map.rankedNode)
             panel.tally.anchor = prior
@@ -94,9 +107,19 @@ final class RankingTable:NSTableView {
     }
     override func mouseMoved(with event:NSEvent) {
         if panel?.tally.active == true {return}
-        inspect(row(at:convert(event.locationInWindow,from:nil)))
+        let point = convert(event.locationInWindow,from:nil)
+        let cell = iconCell(at:point)
+        if cell !== hoveredIcon {
+            clearIconHover()
+            hoveredIcon = cell
+            cell?.previewCheck(true)
+            if cell != nil {panel?.map?.clearFocus()}
+        }
+        if cell != nil {return}
+        inspect(row(at:point))
     }
-    override func mouseExited(with event:NSEvent) {panel?.map?.clearFocus()}
+    override func mouseExited(with event:NSEvent) {clearIconHover();panel?.map?.clearFocus()}
+    override func mouseEntered(with event:NSEvent) {mouseMoved(with:event)}
     override func keyDown(with event:NSEvent) {
         if let panel,panel.tally.active {
             switch event.keyCode {
@@ -146,10 +169,7 @@ final class RankCell:NSTableCellView {
     let name = NSTextField(labelWithString:"")
     let amount = NSTextField(labelWithString:"")
     let subtitle = NSTextField(labelWithString:"")
-    let pendingLabel = NSTextField(labelWithString:"待清理")
-    var pendingStripe:R {R(x:1,y:10,width:3,height:max(0,bounds.height-20))}
     var leadingItem:R {check.isHidden ? icon.frame : check.frame}
-    private let pendingInk = surface(0xA94D03,0xFFB761)
     let time = NSTextField(labelWithString:"")
     private var usageTask:Operation?
     private var lastUse:Date?
@@ -157,6 +177,21 @@ final class RankCell:NSTableCellView {
     private var detail = ""
     let icon = NSImageView()
     private let check = NSButton(checkboxWithTitle:"",target:nil,action:nil)
+    private var previewing = false
+    func previewCheck(_ show:Bool) {
+        guard previewing != show else {return}
+        previewing = show
+        let active = panel?.tally.active == true
+        icon.isHidden = active || show
+        check.isHidden = !icon.isHidden
+        if show && !active && panel?.map?.reduceMotion == false {
+            check.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                check.animator().alphaValue = 1
+            }
+        } else {check.alphaValue = 1}
+    }
     private(set) var inspectionLines:[String] = []
     @objc private func mark() {
         guard let panel else {return}
@@ -187,10 +222,6 @@ final class RankCell:NSTableCellView {
         amount.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
         amount.alignment = .right
         amount.textColor = .secondaryLabelColor
-        pendingLabel.font = .systemFont(ofSize:11,weight:.semibold)
-        pendingLabel.textColor = pendingInk
-        pendingLabel.isHidden = true
-        addSubview(pendingLabel)
         subtitle.font = .systemFont(ofSize:11)
         subtitle.textColor = .secondaryLabelColor
         subtitle.lineBreakMode = .byTruncatingMiddle
@@ -230,17 +261,15 @@ final class RankCell:NSTableCellView {
         let dx = isDescendant(of:panel) ? convert(.zero as NSPoint,from:panel).x : -frame.minX
         let text = grid.text+dx, end = grid.amount+dx, action = grid.action+dx
         // NSTextField adds two points of text padding on either side.
-        let gutter = pendingStripe.maxX+5
+        let gutter:CGFloat = 5
         icon.frame = R(x:max(gutter,grid.icon+dx-8),y:10,width:16,height:18)
-        check.frame = R(x:max(gutter,grid.icon+dx-9),y:20,width:19,height:22)
+        check.frame = R(x:max(gutter,grid.icon+dx-9),y:icon.frame.midY-11,width:19,height:22)
         name.frame = R(x:text-2,y:10,width:grid.nameWidth+4,height:21)
         amount.frame = R(x:end-grid.valueWidth-2,y:11,width:grid.valueWidth+4,height:19)
         arrow.frame = R(x:action-6,y:13,width:12,height:13)
         finder.frame = R(x:action-11,y:5,width:22,height:28)
         let timeWidth:CGFloat = 72
-        let offset:CGFloat = pendingLabel.isHidden ? 0 : 44
-        pendingLabel.frame = R(x:text-2,y:29,width:43,height:17)
-        subtitle.frame = R(x:text-2+offset,y:29,width:max(1,end-text-timeWidth-4-offset),height:17)
+        subtitle.frame = R(x:text-2,y:29,width:max(1,end-text-timeWidth-4),height:17)
         time.frame = R(x:end-timeWidth-2,y:29,width:timeWidth+4,height:17)
         meter.frame = R(x:text,y:bounds.height-9,width:end-text,height:3)
         fill.frame = R(x:0,y:0,width:fraction*meter.bounds.width,height:3)
@@ -257,7 +286,6 @@ final class RankCell:NSTableCellView {
         let color = map.color(node)
         let zero = node.size == 0
         icon.contentTintColor = zero ? .tertiaryLabelColor : color
-        name.textColor = zero ? .secondaryLabelColor : .labelColor
         meter.isHidden = zero
         oldPart.isHidden = !map.lens
         unknownPart.isHidden = !map.lens
@@ -272,9 +300,9 @@ final class RankCell:NSTableCellView {
         // Selection is independent of both the branch palette and the time lens.
         // Keep the fill opaque and avoid darkening its track twice.
         meter.layer?.backgroundColor = NSColor(white:map.dark ? 1 : 0,alpha:marked ? 0.055 : 0.08).cgColor
-        check.isHidden = !tally.active
-        check.state = marked ? .on : .off
-        icon.isHidden = tally.active
+        check.isHidden = !tally.active && !previewing
+        check.state = tally.active && marked ? .on : .off
+        icon.isHidden = !check.isHidden
         let flash = !tally.active && map.returnNode === node ? map.returnStrength : 0
         let strength = marked ? 1 : flash
         highlight = strength > 0 ? NSColor.controlAccentColor.withAlphaComponent((map.dark ? 0.16 : 0.09)*strength) : nil
@@ -283,27 +311,29 @@ final class RankCell:NSTableCellView {
         finder.isHidden = !focused
         finder.contentTintColor = .controlAccentColor
         let queued = map.panel.isPending(node)
-        if pendingLabel.isHidden == queued {
-            pendingLabel.isHidden = !queued
-            needsLayout = true
-            needsDisplay = true
-            setAccessibilityLabel((queued ? "待清理，" : "")+inspectionLines.joined(separator:"，"))
-        }
-        arrow.image = NSImage(systemSymbolName:queued ? "shippingbox.fill" : node.folder ? "chevron.right" : "arrow.turn.down.right",accessibilityDescription:nil)
-        arrow.contentTintColor = queued ? pendingInk : .tertiaryLabelColor
-        arrow.isHidden = focused || (!queued && (tally.active || !hasArrow))
+        if titleStyle?.queued != queued {updateAccessibilityLabel(queued)}
+        arrow.isHidden = focused || tally.active || !hasArrow
         let active = marked || focused || (!tally.active && node.folder && map.hover.map{node.contains($0)} == true)
-        name.font = .systemFont(ofSize:13,weight:active ? .bold : .medium)
+        guard titleStyle?.queued != queued || titleStyle?.active != active else {return}
+        titleStyle = (queued,active)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingMiddle
+        name.alphaValue = queued ? 0.68 : 1
+        var attributes:[NSAttributedString.Key:Any] = [
+            .paragraphStyle:paragraph,
+            .font:NSFont.systemFont(ofSize:13,weight:active ? .bold : .medium),
+            .foregroundColor:zero && !queued ? NSColor.secondaryLabelColor : NSColor.labelColor
+        ]
+        if queued {attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue}
+        name.attributedStringValue = NSAttributedString(string:name.stringValue,attributes:attributes)
     }
+    private var titleStyle:(queued:Bool,active:Bool)?
     private(set) var highlight:NSColor? {didSet {if oldValue != highlight {needsDisplay = true}}}
     private var keyboardFocus = false {didSet {if oldValue != keyboardFocus {needsDisplay = true}}}
     override func draw(_ dirtyRect:NSRect) {
         super.draw(dirtyRect)
         let rect = bounds.insetBy(dx:0,dy:1)
         if let highlight {box(rect,highlight,8)}
-        if !pendingLabel.isHidden {
-            box(pendingStripe,pendingInk,1.5)
-        }
         if keyboardFocus {
             NSColor.controlAccentColor.withAlphaComponent(0.6).setStroke()
             NSBezierPath(roundedRect:rect.insetBy(dx:0.5,dy:0.5),xRadius:8,yRadius:8).stroke()
@@ -311,9 +341,13 @@ final class RankCell:NSTableCellView {
     }
     override func prepareForReuse() {
         super.prepareForReuse()
+        previewCheck(false)
         usageTask?.cancel()
         usageTask = nil
         node = nil
+    }
+    private func updateAccessibilityLabel(_ queued:Bool) {
+        setAccessibilityLabel((queued ? "待清理，" : "")+inspectionLines.joined(separator:"，"))
     }
     func updateDates() {
         guard let node else {return}
@@ -336,13 +370,14 @@ final class RankCell:NSTableCellView {
         let usage = waiting ? "正在查询" : ActivityDate.exact(lastUse)
         inspectionLines = node.inspection(path:detail,total:map.current.size,usage:usage)
         time.setAccessibilityLabel((node.smallGroups ? "小文件数" : node.countsEvents ? "事件占比" : node.countsFiles ? "变动文件占比" : metric.rawValue)+" "+time.stringValue)
-        setAccessibilityLabel((pendingLabel.isHidden ? "" : "待清理，")+inspectionLines.joined(separator:"，"))
+        updateAccessibilityLabel(panel.isPending(node))
         if map.inspector.visible,map.inspector.item === node,!map.inspector.onChart {map.inspector.present(self,in:map)}
     }
     func bind(_ item:Node,_ map:MapView) {
         usageTask?.cancel()
         usageTask = nil
         node = item
+        titleStyle = nil
         name.stringValue = item.summaryRow && map.fileMode ? item.parent?.name ?? item.name : item.name
         amount.stringValue = item.formatted(item.size)
         let owner = map.realDirectory
@@ -409,7 +444,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
     var dragNodes:[Node] = []
     var receiver:PendingReceiver?
     let addSelection = NSButton(title:"加入待清理",target:nil,action:nil)
-    let sumButton = NSButton(title:"选择",target:nil,action:nil)
+    let selectAllBox = NSButton(checkboxWithTitle:"",target:nil,action:nil)
     private let backing = PanelBacking()
     weak var map:MapView?
     let rows = RankingTable()
@@ -486,12 +521,12 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         timeMenu.target = self
         timeMenu.action = #selector(changeMetric)
         summary.lineBreakMode = .byTruncatingTail
-        sumButton.target = self
-        sumButton.action = #selector(toggleSum)
-        sumButton.controlSize = .small
-        sumButton.bezelStyle = .rounded
-        sumButton.toolTip = "连续拖选多项，查看合计占用"
-        for v:NSView in [upButton,heading,total,folderButton,map.rankingControl,summary,sumButton,timeMenu,scroll,empty] {addSubview(v)}
+        selectAllBox.target = self
+        selectAllBox.action = #selector(toggleAllRows)
+        selectAllBox.controlSize = .small
+        selectAllBox.allowsMixedState = true
+        selectAllBox.setAccessibilityLabel("全选当前列表")
+        for v:NSView in [upButton,heading,total,folderButton,map.rankingControl,summary,selectAllBox,timeMenu,scroll,empty] {addSubview(v)}
         addSelection.controlSize = .small
         addSelection.bezelStyle = .rounded
         addSelection.target = self
@@ -585,8 +620,9 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         map?.rankingControl.frame = R(x:grid.margin,y:53,width:w-2*grid.margin,height:30)
         timeMenu.frame = R(x:w-grid.margin-87,y:87,width:90,height:23)
         addSelection.frame = timeMenu.frame
-        sumButton.frame = R(x:timeMenu.isHidden && addSelection.isHidden ? w-grid.margin-54 : timeMenu.frame.minX-58,y:87,width:54,height:23)
-        summary.frame = R(x:grid.margin-2,y:91,width:sumButton.frame.minX-grid.margin-4,height:19)
+        selectAllBox.frame = R(x:grid.icon-9,y:87,width:19,height:22)
+        let end = timeMenu.isHidden && addSelection.isHidden ? w-grid.margin : timeMenu.frame.minX-4
+        summary.frame = R(x:grid.text-2,y:91,width:end-grid.text,height:19)
         // The native inset style contributes ten points above the first row.
         scroll.frame = R(x:0,y:107,width:w,height:max(0,bounds.height-165))
         tray.frame = R(x:14,y:bounds.height-58,width:w-28,height:48)
@@ -599,8 +635,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         guard let map else {return}
         closePending()
         tally = Tally()
-        sumButton.title = "选择"
-        sumButton.toolTip = "连续拖选多项，查看合计占用"
+        rows.clearIconHover()
         summary.toolTip = nil
         map.updateAgeSummary()
         upButton.isEnabled = map.current !== map.root
@@ -612,7 +647,6 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         total.stringValue = map.current.amount
         addSelection.isHidden = true
         timeMenu.isHidden = map.current.directoryReport
-        sumButton.toolTip = map.current.tallyHint
         needsLayout = true
         empty.stringValue = map.current.smallGroups ? "没有达到数量门槛的目录" : map.current.countsEvents ? "没有匹配的目录事件" : map.current.countsFiles ? "没有匹配的变动文件" : map.fileMode ? "没有占用磁盘空间的文件" : "当前层级没有项目"
         updating = true
@@ -640,6 +674,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
     }
     @objc func scrolled() {
         if updating {return}
+        rows.clearIconHover()
         map?.clearFocus()
         updatePage()
     }
@@ -658,6 +693,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         let count = map.rowCount
         if rows.numberOfRows != count {rows.noteNumberOfRowsChanged()}
         empty.isHidden = count > 0 || more
+        updateSelectAll()
         guard !tally.active else {return}
         let text = map.current.smallGroups ? ("小文件 "+map.current.smallCount.formatted()+" 个 · 占用降序")
             : map.current.directoryReport ? (map.fileMode ? "本级" : "含子目录 · ")+map.current.countName+"降序"

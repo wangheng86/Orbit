@@ -5,6 +5,13 @@ final class OrbitWindow:NSWindow {
     weak var map:MapView?
     var swipe = SwipeNavigation()
     override func performKeyEquivalent(with event:NSEvent)->Bool {
+        if event.charactersIgnoringModifiers?.lowercased() == "a",
+           event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command,
+           let map,map.source != nil,!map.scanning,!map.panel.reviewing,
+           !map.panel.rows.isHiddenOrHasHiddenAncestor,attachedSheet == nil,!(firstResponder is NSText) {
+            if !event.isARepeat {map.panel.selectAllRows()}
+            return true
+        }
         if event.keyCode == 51,event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command,
            let panel = map?.panel,!panel.reviewing {
             if !event.isARepeat {panel.collect(panel.targets(nil))}
@@ -12,31 +19,32 @@ final class OrbitWindow:NSWindow {
         }
         return super.performKeyEquivalent(with:event)
     }
-    // Keep the complete Command gesture on the row, even over a cell button.
-    private weak var commandRows:RankingTable?
+    // Keep the complete selection gesture on the row, even over a cell button.
+    private weak var selectionRows:RankingTable?
     override func sendEvent(_ event:NSEvent) {
         if let map {
             if event.type == .leftMouseDown {
-                commandRows = nil
+                selectionRows = nil
                 let rows = map.panel.rows
-                if event.modifierFlags.contains(.command),!event.modifierFlags.contains(.control),
+                if !event.modifierFlags.contains(.control),
                    !map.panel.reviewing,!rows.isHiddenOrHasHiddenAncestor,!map.scanning,
                    map.panel.receiver == nil,attachedSheet == nil {
                     let point = rows.convert(event.locationInWindow,from:nil)
-                    if rows.visibleRect.contains(point),rows.row(at:point) >= 0 {
-                        commandRows = rows
+                    if rows.visibleRect.contains(point),rows.row(at:point) >= 0,
+                       !event.modifierFlags.intersection([.command,.shift]).isEmpty || rows.iconCell(at:point) != nil {
+                        selectionRows = rows
                         rows.mouseDown(with:event)
                         return
                     }
                 }
-            } else if let rows = commandRows {
+            } else if let rows = selectionRows {
                 if event.type == .leftMouseDragged {
                     rows.mouseDragged(with:event)
-                    if map.panel.tally.gesture == nil {commandRows = nil}
+                    if map.panel.tally.gesture == nil {selectionRows = nil}
                     return
                 }
                 if event.type == .leftMouseUp {
-                    commandRows = nil
+                    selectionRows = nil
                     rows.mouseUp(with:event)
                     return
                 }
@@ -70,7 +78,8 @@ final class OrbitWindow:NSWindow {
     }
     override func resignKey() {
         swipe.reset()
-        commandRows = nil
+        selectionRows = nil
+        map?.panel.rows.clearIconHover()
         map?.optionHeld = false
         map?.inspector.dismiss()
         _ = map?.divider?.grip.cancelDrag()

@@ -1138,7 +1138,7 @@ if CommandLine.arguments.contains("--check") {
         guard let cell = panel.rows.view(atColumn:0,row:0,makeIfNecessary:true) as? RankCell else {exit(1)}
         cell.layoutSubtreeIfNeeded()
         checkActivity(cell)
-        expect(cell.leadingItem.minX >= cell.pendingStripe.maxX+5)
+        expect(cell.leadingItem.minX >= 5)
         expect(cell.leadingItem.maxX < cell.name.frame.minX)
         let name = cell.convert(cell.name.frame,to:panel)
         let amount = cell.convert(cell.amount.frame,to:panel)
@@ -1167,7 +1167,6 @@ if CommandLine.arguments.contains("--check") {
     view.clearFocus()
     expect(!view.inspector.visible)
     let last = min(4,view.rowCount-1)
-    ranking.toggleSum()
     ranking.beginRange(0,extend:false)
     ranking.dragRange(last)
     let expected = (0...last).reduce(0){$0+view.rankedNode($1)!.size}
@@ -1208,7 +1207,7 @@ if CommandLine.arguments.contains("--check") {
     expect(view.lens && view.frames.count == boundsBefore.count)
     expect(zip(view.frames,boundsBefore).allSatisfy{$0.a == $1.a && $0.b == $1.b && $0.node === $1.node})
     view.optionHeld = false
-    ranking.toggleSum()
+    expect(ranking.cancelSelection())
     expect(!view.lens && !ranking.tally.active)
     expect(ranking.rows.selectionHighlightStyle == .none)
     print("三套配色与时间透视下的合计统一高亮、容量条颜色与长度、撤选通过")
@@ -1242,8 +1241,50 @@ if CommandLine.arguments.contains("--check") {
         expect(ranking.cancelSelection() && ranking.pending.entries.isEmpty)
         print("默认列表 ⌘ 跨行加选、撤选、保留原单选、整组加入及撤销通过")
     }
-    ranking.toggleSum()
-    table.mouseDown(with:selectEvent(.leftMouseDown,0))
+    let firstCell = table.view(atColumn:0,row:0,makeIfNecessary:true) as! RankCell
+    let iconPoint = firstCell.convert(P(x:firstCell.icon.frame.midX,y:firstCell.icon.frame.midY),to:table)
+    func iconEvent(_ type:NSEvent.EventType)->NSEvent {
+        NSEvent.mouseEvent(with:type,location:table.convert(iconPoint,to:nil),modifierFlags:[],timestamp:0,
+            windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    }
+    table.mouseMoved(with:iconEvent(.mouseMoved))
+    expect(firstCell.icon.isHidden && !ranking.tally.active)
+    expect(firstCell.leadingItem.midY == firstCell.icon.frame.midY)
+    expect(abs(firstCell.convert(firstCell.leadingItem,to:ranking).midX-ranking.selectAllBox.frame.midX)<1)
+    table.mouseMoved(with:selectEvent(.mouseMoved,0,x:96))
+    expect(!firstCell.icon.isHidden)
+    let iconDirectory = view.current
+    func clickIcon() {
+        window.sendEvent(iconEvent(.leftMouseDown))
+        window.sendEvent(iconEvent(.leftMouseUp))
+        expect(view.current === iconDirectory)
+    }
+    clickIcon()
+    expect(ranking.tally.rows == IndexSet(integer:0))
+    clickIcon()
+    expect(!ranking.tally.active && !firstCell.icon.isHidden && ranking.selectAllBox.state == .off)
+    if last > 0 {
+        table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)
+        window.sendEvent(selectEvent(.leftMouseDown,1,.shift,x:96))
+        window.sendEvent(selectEvent(.leftMouseUp,1,.shift,x:96))
+        expect(ranking.tally.rows == IndexSet([0,1]) && view.current === iconDirectory)
+        expect(ranking.cancelSelection())
+        clickIcon()
+        expect(ranking.selectAllBox.state == .mixed)
+    }
+    ranking.selectAllBox.performClick(nil)
+    expect(ranking.selectAllBox.state == .on && ranking.tally.rows.count == view.rowCount)
+    ranking.selectAllBox.performClick(nil)
+    expect(!ranking.tally.active && ranking.selectAllBox.state == .off)
+    let selectKey = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,timestamp:0,
+        windowNumber:window.windowNumber,context:nil,characters:"a",charactersIgnoringModifiers:"a",isARepeat:false,keyCode:0)!
+    expect(window.performKeyEquivalent(with:selectKey) && ranking.selectAllBox.state == .on)
+    let escape = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,
+        windowNumber:window.windowNumber,context:nil,characters:"\u{1b}",charactersIgnoringModifiers:"\u{1b}",isARepeat:false,keyCode:53)!
+    window.sendEvent(escape)
+    expect(!ranking.tally.active && ranking.selectAllBox.state == .off)
+    print("图标悬停、点击、末项撤选、Shift 范围、三态全选、⌘A、Esc 通过")
+    table.mouseDown(with:iconEvent(.leftMouseDown))
     table.mouseDragged(with:selectEvent(.leftMouseDragged,last))
     table.mouseUp(with:selectEvent(.leftMouseUp,last))
     expect(ranking.tally.amount == expected && ranking.tally.gesture == nil)
@@ -1255,9 +1296,12 @@ if CommandLine.arguments.contains("--check") {
         ranking.changePending(command)
         expect(ranking.pending.amount == expected && ranking.pending.entries.count == last+1)
         let marked = table.view(atColumn:0,row:0,makeIfNecessary:true) as! RankCell
-        expect(!marked.pendingLabel.isHidden)
+        func struck(_ cell:RankCell)->Bool {
+            cell.name.attributedStringValue.attribute(.strikethroughStyle,at:0,effectiveRange:nil) as? Int == NSUnderlineStyle.single.rawValue
+        }
+        expect(marked.accessibilityLabel()?.hasPrefix("待清理，") == true && struck(marked) && marked.name.alphaValue < 1)
         marked.layoutSubtreeIfNeeded()
-        expect(marked.leadingItem.minX >= marked.pendingStripe.maxX+5)
+        expect(marked.leadingItem.minX >= 5)
         expect(marked.leadingItem.maxX < marked.name.frame.minX)
         expect((ranking.tray.flight == nil) == view.reduceMotion)
         if !view.reduceMotion {
@@ -1267,7 +1311,7 @@ if CommandLine.arguments.contains("--check") {
             expect(ranking.tray.flight == nil)
         }
         ranking.undoPending()
-        expect(marked.pendingLabel.isHidden)
+        expect(marked.accessibilityLabel()?.hasPrefix("待清理，") == false && !struck(marked) && marked.name.alphaValue == 1)
         expect(ranking.pending.entries.isEmpty)
         expect(!ranking.addSelection.isHidden && ranking.timeMenu.isHidden)
         ranking.addSelection.performClick(nil)
@@ -1289,6 +1333,7 @@ if CommandLine.arguments.contains("--check") {
             }
         }
         capture("tray")
+        expect(!ranking.tray.countLabel.isHidden && !ranking.tray.countLabel.stringValue.isEmpty)
         let origin = table.convert(P(x:120,y:table.rect(ofRow:0).midY),to:nil)
         let dock = ranking.tray.convert(ranking.tray.bounds,to:body)
         let near = P(x:dock.midX,y:dock.maxY+90)
@@ -1300,6 +1345,8 @@ if CommandLine.arguments.contains("--check") {
         }
         ranking.undoPending()
         expect(ranking.pending.entries.isEmpty)
+        capture("tray-empty")
+        expect(ranking.tray.countLabel.isHidden && ranking.tray.countLabel.stringValue.isEmpty)
         let closeStart = P(x:dock.midX,y:dock.maxY+6)
         expect(ranking.beginPendingDrag(ranking.targets(nil),at:body.convert(closeStart,to:nil)))
         let compact = ranking.receiver!
@@ -1316,7 +1363,11 @@ if CommandLine.arguments.contains("--check") {
             expect(!receiver.receive(at:body.convert(origin,from:nil)))
             if accept {
                 capture("drag")
-                expect(receiver.receive(at:P(x:receiver.frame.midX+76,y:receiver.frame.maxY-36)))
+                expect(receiver.icon.contentTintColor == .secondaryLabelColor)
+                let target = P(x:receiver.frame.midX+76,y:receiver.frame.maxY-36)
+                expect(receiver.updateTarget(at:target) == .copy && receiver.icon.contentTintColor == .systemBlue)
+                capture("drag-ready")
+                expect(receiver.receive(at:target))
             }
             ranking.endPendingDrag()
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
@@ -1327,15 +1378,37 @@ if CommandLine.arguments.contains("--check") {
         }
         print("底部展开、防误触距离、空手收回、带项目收回和入口恢复通过")
         ranking.setSum(false)
+        for theme in ChartTheme.allCases {
+            view.applyTheme(theme)
+            ranking.tray.setHover(false)
+            expect(ranking.tray.symbol.contentTintColor == .secondaryLabelColor && ranking.pending.amount == expected)
+            capture("tray-"+theme.rawValue)
+            ranking.tray.setHover(true)
+            expect(ranking.tray.symbol.contentTintColor == .systemBlue)
+            capture("tray-hover-"+theme.rawValue)
+            ranking.tray.setHover(false)
+        }
+        view.applyTheme(.standard)
         capture("pending-icons")
+        let originalAppearance = NSApp.appearance
+        NSApp.appearance = NSAppearance(named:.darkAqua)
+        capture("pending-icons-dark")
+        ranking.tray.setHover(true)
+        capture("tray-hover-dark")
+        ranking.tray.setHover(false)
+        NSApp.appearance = originalAppearance
         for row in 0...last {
             guard let cell = table.view(atColumn:0,row:row,makeIfNecessary:true) as? RankCell else {exit(1)}
             cell.layoutSubtreeIfNeeded()
-            expect(!cell.pendingLabel.isHidden && !cell.icon.isHidden)
-            expect(cell.icon.frame.minX >= cell.pendingStripe.maxX+5)
+            expect(cell.subtitle.frame.minX == cell.name.frame.minX && !cell.icon.isHidden && struck(cell))
+            expect(cell.icon.frame.minX >= 5)
             expect(cell.icon.frame.maxX < cell.name.frame.minX)
         }
-        ranking.toggleSum()
+        body.resizePanel(310)
+        capture("tray-narrow")
+        expect(ranking.tray.detail.frame.width >= ranking.tray.detail.intrinsicContentSize.width)
+        expect(ranking.tray.countLabel.frame.maxX < ranking.tray.detail.frame.minX)
+        body.resizePanel(beforeWidth)
         ranking.openPending()
         expect(ranking.reviewing && review.selection.amount == expected)
         for width:CGFloat in [310,387,540,beforeWidth] {
@@ -1345,14 +1418,25 @@ if CommandLine.arguments.contains("--check") {
             expect(left.size == right.size && left.minY == right.minY && left.maxX+8 <= right.minX)
             expect(left.width >= review.trash.intrinsicContentSize.width && right.width >= review.alternate.intrinsicContentSize.width)
             expect(review.scroll.frame.maxY < review.note.frame.minY && review.note.frame.maxY < left.minY)
+            expect(review.packageIcon.frame.maxX < review.caption.frame.minX)
+            expect(review.amount.frame.width >= review.amount.intrinsicContentSize.width)
+            expect(review.caption.frame.maxX < review.amount.frame.minX && review.amount.frame.maxY < review.scroll.frame.minY)
+            expect(review.packageIcon.contentTintColor == .secondaryLabelColor && !review.scroll.isHidden)
             if width == 310 {capture("review-narrow")}
         }
-        print("待清理色条、图标和复选框间距及并排操作按钮通过")
+        print("待清理删除线与撤销、图标和复选框间距及并排操作按钮通过")
         capture("review")
         let oldAppearance = NSApp.appearance
         NSApp.appearance = NSAppearance(named:.darkAqua)
         capture("review-dark")
         NSApp.appearance = oldAppearance
+        ranking.pending.toggle(0)
+        ranking.refreshPending()
+        expect(!review.amount.isHidden && review.selection.amount == expected-view.rankedNode(0)!.size)
+        expect(review.amount.stringValue == bytes(review.selection.amount))
+        capture("review-partial")
+        ranking.pending.toggle(0)
+        ranking.refreshPending()
         // The sheet exercises real input states, but --check blocks mutations
         // both at the UI boundary and inside CleanupTarget.apply.
         func settleSheet() {
@@ -1422,6 +1506,9 @@ if CommandLine.arguments.contains("--check") {
         print("两种操作先弹窗、Esc、短按、滑出、失焦、空格、重新计时和长按确认通过")
         review.clearAll()
         expect(ranking.pending.entries.isEmpty && !review.trash.isEnabled && !review.alternate.isEnabled)
+        capture("review-empty")
+        expect(!review.packageIcon.isHidden && review.scroll.isHidden && !review.empty.isHidden && review.trash.isHidden)
+        print("三套主题下的纸箱、待清理摘要、部分勾选和空列表通过")
         ranking.undoPending()
         expect(ranking.pending.amount == expected)
         ranking.closePending()
@@ -1439,8 +1526,8 @@ if CommandLine.arguments.contains("--check") {
         expect(list.entries.count == 1 && list.contains(folder))
         print("待清理多选菜单、⌘⌫、去重、审阅、取消、两种按住确认回调和撤销通过")
     }
-    expect(ranking.cancelSelection())
-    expect(ranking.sumButton.title == "选择" && ranking.addSelection.isHidden && !ranking.timeMenu.isHidden)
+    expect(!ranking.tally.active)
+    expect(ranking.selectAllBox.state == .off && ranking.addSelection.isHidden && !ranking.timeMenu.isHidden)
     print("延时卡片、相邻预览、连续拖选、回退、范围合计、时间透视与几何不变通过")
     for mode in [1,2,0] {
         styles.apply(mode)
@@ -1583,7 +1670,21 @@ if CommandLine.arguments.contains("--check") {
         cell.layoutSubtreeIfNeeded()
         checkActivity(cell)
     } else {exit(1)}
-    print("当前层级和全部文件的时间、路径及窄面板布局通过")
+    if ranked.finished {
+        if ranked.rows.count > 2048 {
+            ranking.selectAllRows()
+            expect(ranking.tally.selectingAll && ranking.targets(nil).isEmpty)
+            window.sendEvent(escape)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+            expect(!ranking.tally.active && ranking.selectAllBox.state == .off)
+        }
+        ranking.selectAllRows()
+        let deadline = Date().addingTimeInterval(3)
+        while ranking.tally.selectingAll && Date() < deadline {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+        expect(ranking.selectAllBox.state == .on && ranking.tally.rows.count == ranked.rows.count)
+        expect(ranking.cancelSelection())
+    }
+    print("当前层级和全部文件的全选、时间、路径及窄面板布局通过")
     if ranked.finished && view.root.children.count < 500 {expect(ranked.rows.map(\.size) == flat(view.root).sorted(by:>))}
     if ranked.finished && view.root.children.count > 1 && view.root.children.count < 500 {
         let rest = view.root.group(start:1,total:view.root.size-view.root.children[0].size)
