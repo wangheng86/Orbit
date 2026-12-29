@@ -13,7 +13,7 @@ final class OrbitWindow:NSWindow {
             return true
         }
         if event.keyCode == 51,event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command,
-           let panel = map?.panel,!panel.reviewing {
+           map?.divider?.chat == nil,!(firstResponder is NSText),attachedSheet==nil,let panel = map?.panel,!panel.reviewing {
             if !event.isARepeat {panel.collect(panel.targets(nil))}
             return true
         }
@@ -65,6 +65,7 @@ final class OrbitWindow:NSWindow {
             } else if event.type == .flagsChanged {
                 map.optionHeld = event.modifierFlags.contains(.option)
             } else if event.type == .keyDown && event.keyCode == 53 {
+                if attachedSheet == nil,let chat=map.divider?.chat {chat.close();return}
                 if map.panel.reviewing {map.panel.review.back();return}
                 if map.recent.cancel() {return}
                 if map.divider?.grip.cancelDrag() == true || map.panel.cancelSelection() {return}

@@ -89,7 +89,7 @@ final class StackPage: NSStackView {
 
 @MainActor
 final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-  static let pages = ["通用", "外观", "扫描", "AI 助手", "AI 协作", "隐私与安全", "清理", "开发者", "关于与诊断"]
+  static let pages = ["通用", "外观", "扫描", "AI 连接", "协作权限", "隐私与安全", "清理", "开发者", "关于与诊断"]
   let symbols = [
     "gearshape", "paintpalette", "externaldrive", "sparkles", "arrow.left.arrow.right",
     "hand.raised", "trash", "terminal", "info.circle",
@@ -101,7 +101,16 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   let page = StackPage(510)
   let scroll = NSScrollView()
   unowned let w: Workspace
-  var selected = 0
+  static let order = [3, 0, 1, 2, 4, 5, 6, 7, 8]
+  var selected = 3
+  var expandChoices = false
+  var verified: Provider?
+  var checkTask: Task<Void, Never>?
+  var checkID = UUID()
+  func windowWillClose(_ notification: Notification) {
+    cancelCheck()
+    message = ""
+  }
   var promptOpen = false
   var message = ""
   init(_ workspace: Workspace) {
@@ -118,7 +127,8 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     backing.blendingMode = .behindWindow
     table.addTableColumn(NSTableColumn(identifier: .init("section")))
     table.headerView = nil
-    table.style = .sourceList
+    table.setAccessibilityLabel("设置分类")
+    table.style = .inset
     table.rowHeight = 35
     table.intercellSpacing = NSSize(width: 0, height: 3)
     table.delegate = self
@@ -145,10 +155,10 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
   {
     let image = NSImageView(
-      image: NSImage(systemSymbolName: symbols[row], accessibilityDescription: nil)!)
+      image: NSImage(systemSymbolName: symbols[Self.order[row]], accessibilityDescription: nil)!)
     image.contentTintColor = .controlAccentColor
     image.widthAnchor.constraint(equalToConstant: 22).isActive = true
-    let label = NSTextField(labelWithString: Self.pages[row])
+    let label = NSTextField(labelWithString: Self.pages[Self.order[row]])
     let stack = NSStackView(views: [image, label, NSView()])
     stack.spacing = 7
     stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 0)
@@ -156,15 +166,16 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   }
   func tableViewSelectionDidChange(_ notification: Notification) {
     guard table.selectedRow >= 0 else { return }
-    selected = table.selectedRow
+    selected = Self.order[table.selectedRow]
     render()
     scroll.contentView.scroll(to: .zero)
     if selected == 3 || selected == 7 { w.discover() }
   }
   func show(_ index: Int? = nil) {
     let i = index ?? selected
-    if table.selectedRow != i {
-      table.selectRowIndexes(IndexSet(integer: i), byExtendingSelection: false)
+    let row = Self.order.firstIndex(of: i)!
+    if table.selectedRow != row {
+      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
     } else {
       render()
       if i == 3 || i == 7 { w.discover() }
@@ -314,7 +325,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
       p.note("筛选视图中的文件夹包含未显示的内容。清理前请核对完整目录。AI 无法勾选、确认或执行这些操作。")
     case 7: developer()
     default:
-      p.title("Orbit 2.0 Alpha 2")
+      p.title("Orbit 2.0 Beta 1")
       p.note("Apple Silicon · macOS 26 及以上\n诊断记录仅保留在内存中，最多 100 条，不记录问题、文件名或完整路径。")
       p.row(
         "最近活动", p.button("刷新") { [unowned self] in render() },
@@ -356,82 +367,6 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         width: scroll.contentSize.width,
         height: max(scroll.contentSize.height, page.fittingSize.height + 54)))
     scroll.reflectScrolledClipView(scroll.contentView)
-  }
-  func assistants() {
-    let p = page
-    p.row(
-      w.enabled ? "应用内问答已开启" : "尚未启用或已暂停", p.button("重新检测") { [unowned self] in w.discover() },
-      p.button("添加服务…") { [unowned self] in configure(nil) })
-    if !message.isEmpty { p.note(message) }
-    let list = Provider.saved
-    if list.isEmpty { p.note("选择一个已安装的助手或手动添加模型服务。仅在点按连接后进行测试。") }
-    for profile in list {
-      p.row(
-        (profile.id == Provider.current?.id ? "✓  " : "") + profile.title,
-        p.button("测试") { [unowned self] in w.questions.example(profile) },
-        p.button("设为默认") { [unowned self] in activate(profile) },
-        p.button("编辑…") { [unowned self] in configure(profile) },
-        p.button("移除") { [unowned self] in
-          confirm("移除这个问答连接？", "将清除本地连接信息和对应密钥，不影响其他应用。") { [unowned self] in
-            Provider.remove(profile)
-            w.questions.reset()
-            render()
-          }
-        })
-    }
-    p.divider()
-    p.title("这台 Mac")
-    if w.matches.isEmpty { p.note("正在本机查找应用与命令行组件…") }
-    for match in w.matches.sorted(by: { $0.found && !$1.found }) {
-      let product = match.product
-      let button = p.button(match.found ? "连接…" : "安装指引") { [unowned self] in
-        if !match.found {
-          NSWorkspace.shared.open(URL(string: product.link)!)
-          return
-        }
-        connect(match)
-      }
-      let summary =
-        match.commands.isEmpty ? match.applications.isEmpty ? "未检测到" : "已找到应用" : "已找到命令行组件"
-      p.row(product.name + "  ·  " + summary, button)
-    }
-    p.note("手动添加支持本地及 HTTPS 模型接口。切换助手不会转发旧对话。需要配置 CLI 或 MCP 时，请前往「开发者」。")
-  }
-  func connect(_ match: Assistant.Match) {
-    let product = match.product
-    let a = NSAlert()
-    a.messageText = "连接 " + product.name
-    let supported = ["Claude Code", "DeepSeek Harness", "LM Studio"].contains(product.name)
-    let ask = NSButton(checkboxWithTitle: "在 Orbit 中询问 AI", target: nil, action: nil)
-    let access = NSButton(checkboxWithTitle: "允许助手请求访问 Orbit", target: nil, action: nil)
-    ask.isEnabled = supported && (!match.commands.isEmpty || product.name == "LM Studio")
-    ask.state = ask.isEnabled ? .on : .off
-    access.state = ask.isEnabled ? .off : .on
-    access.isEnabled = product.name != "LM Studio"
-    let list = NSStackView(views: [ask, access])
-    list.orientation = .vertical
-    list.alignment = .leading
-    list.frame = R(x: 0, y: 0, width: 300, height: 60)
-    a.accessoryView = list
-    a.informativeText = (match.commands.first ?? match.applications.first)?.path ?? ""
-    a.informativeText +=
-      "\n\n" + (ask.isEnabled ? "问答需选择推理服务。连接不会自动发送文件数据。" : "此版本尚未验证该助手的问答隔离。可配置 MCP。")
-      + "\n允许请求将启用本机桥接，每次连接仍需授权。"
-    a.addButton(withTitle: "继续")
-    a.addButton(withTitle: "取消")
-    a.beginSheetModal(for: window) { [unowned self] r in
-      guard r == .alertFirstButtonReturn else { return }
-      DispatchQueue.main.async {
-        if access.state == .on {
-          self.w.preferences.set(true, forKey: "OrbitEnabled")
-          self.w.preferences.set(true, forKey: "OrbitMCP")
-          self.w.paused = false
-          self.w.reconfigure()
-          self.show(7)
-        }
-        if ask.state == .on { self.configure(nil, match: match) }
-      }
-    }
   }
   func developer() {
     let p = page

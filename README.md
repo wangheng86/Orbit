@@ -31,19 +31,27 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 **扫描只读取目录和文件元数据。** 扫描和加入列表不会更改文件。**在「待清理」中确认后会真实移动或删除文件。** 扫描结果和列表保存在内存中，退出后清空。
 
-## Orbit 2.0 Alpha 2
+## Orbit 2.0 Beta 1
 
-[下载预发布版](https://github.com/wangheng86/Orbit/releases/tag/v2.0.0-alpha.2) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
+[下载预发布版](https://github.com/wangheng86/Orbit/releases/tag/v2.0.0-beta.1) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
 
-本次新增「待清理 → AI 建议」。可以从应用内问答保存建议，也可以让 MCP 助手提交建议。建议默认关闭，采纳后仍未勾选。
+退出 Alpha，解压 ZIP 并将 **Orbit Beta.app** 放入「应用程序」后再接入助手。Beta 沿用 Alpha 的偏好和注册记录，请勿同时运行两者。可与 1.0 并存。包采用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。请核对随附的 SHA-256。
 
-适用于 Apple Silicon、macOS 26 及以上。请下载 ZIP 并核对随附 SHA-256。退出旧版 Orbit Alpha，将解压后的 **Orbit Alpha.app** 放入「应用程序」，替换 Alpha 1。可与 Orbit 1.0 并存。使用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。升级后请重启已有 MCP 客户端，让它重新读取工具列表。
+### 两个入口，按需选用
+
+- **我想问一个文件。** 扫描后选中项目，按 ⇧⌘I，在主窗口右侧点「使用 Codex」或「使用 DeepSeek Harness」。也可以在「设置 → AI 连接」点「连接问答」。沿用助手自己的登录和默认模型，首次使用前请在对应助手中登录。无需安装 Orbit CLI、开启访问或填写模型。输入问题后先预览，按需勾选名称、路径线索或上下文。
+- **我想从助手里查看扫描结果。** 在同一页点 Codex 的「开启访问」，Orbit 会登记并核对本机 MCP 服务。若从 Alpha 升级后显示「修复接入」，点它更新路径。重新加载 Codex 的 MCP 服务，然后在助手里发起请求。回到 Orbit 只批准自己发起的连接，默认仅共享统计。其他 MCP 客户端可点「复制接入配置」启用本机请求，再粘贴到客户端并重载。
+
+<img src="docs/images/connect-guide.png" width="560" alt="AI 连接中每个助手的问答与访问操作">
+<img src="docs/images/first-question.png" width="900" alt="选中文件后直接在旭日图右侧选择助手并提问">
+
+「已选用」表示已选择问答助手。可选的「测试问答」会先征求同意，只发一条测试问题，可能消耗额度。「已登记」表示有本机注册记录。实际共享以当前已授权连接数为准。查看[测试记录和回退说明](docs/Beta-1.md)。
 
 ### 试用建议审阅
 
-1. 在「设置 → AI 协作」启用协作，到「清理」打开「允许添加建议并按连接授权」。扫描一个测试目录。
-2. **应用内问答**　在「AI 助手」配置服务，选中文件按 ⇧⌘I，获得回答后点击「加入 AI 建议」。
-3. **外部助手**　启用本机访问请求，在「开发者」配置 MCP。让助手申请访问，只批准自己发起的请求，并单独勾选「允许提交 AI 建议」。仅共享统计时还须明确共享选区，助手才能针对选中的项目提议。共享名称则会暴露所授权目录树内的名称。
+1. 在「设置 → 清理」打开「允许添加建议并按连接授权」，扫描一个测试目录。
+2. **应用内问答**　获得回答后点击「加入 AI 建议」。
+3. **外部助手**　批准连接时单独勾选「允许提交 AI 建议」。仅共享统计时还须明确共享选区，助手才能针对选中的项目提议。共享名称会暴露所授权目录树内的名称。
 4. 打开「待清理 → AI 建议」，按 ⌘ 多选，核对完整路径、目录影响、依据和风险。遇到父子冲突时请分开处理。点击「采纳到人工列表」后，回到「人工」查看勾选状态。**测试到这里即可，无需实际清理。**
 
 **安全边界**　建议不计入人工合计。Orbit 没有向助手提供采纳、勾选或处置接口。移入废纸篓须在 Orbit 内持续按住 1.2 秒，永久删除须按住 2 秒。确认期间列表变化会使本次确认失效。外部助手自身的系统权限由其运行环境管理。
@@ -58,15 +66,15 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 `orbit_proposal_status` 和 `orbit_withdraw` 使用返回的 `proposalID`。审阅期间外部修改、展示、重扫会返回 `UI_BUSY`，不会排队执行。状态 `closed` 只表示建议已关闭。获准的处理回执包含 `outcome` 和 `refresh`，刷新后需重新连接才能查询扫描数据。连续约两分钟没有请求时本机连接可能超时，建议在断开前完成审阅。
 
-### Alpha 限制
+### Beta 限制
 
-- 应用内问答支持直接连接模型服务，或经受限的 Claude Code、DeepSeek Harness 客户端连接同一类服务。后两种需安装兼容的签名版本并另配推理服务，未接入厂商订阅。
-- Codex 和 WorkBuddy 先提供 MCP 接入路径。WorkBuddy 尚未完成登录后的端到端验证。扫描时间筛选以文件元数据为准。连接断开或重扫后需重新授权。
-- 协作默认关闭。远端推理服务或外部客户端可能留存已共享数据，撤权无法收回已发送的信息。
+- Codex 和 DeepSeek Harness 使用独立短会话，不继承已有聊天。当前 DSH 适配仅开放给已验证的 0.2.1-rc.5。助手版本或工具隔离不兼容时会中止。
+- WorkBuddy 仅提供通用 MCP 配置，未完成登录实测。Claude Code 仍需在「更多选项」中配置兼容推理服务。自有模型服务也保留在此处。
+- 协作默认关闭。远端推理服务或外部客户端可能留存已共享数据，撤权无法收回已发送的信息。连接断开或重扫后需重新授权。
 
 ### 开发验证
 
-执行 `./build.sh --debug` 和 `python3 Tests/Alpha/Smoke.py` 可在图形会话中测试合成样本。默认使用临时本地模拟服务。完整测试需要安装两个问答客户端，设置 `ORBIT_TEST_UI_ONLY=1` 可跳过推理。发现 Codex 时会使用独立的临时 CODEX_HOME 验证注册和卸载。调试包仅供本地测试，发布前重新执行常规构建。
+执行 `./build.sh --debug` 和 `python3 Tests/Alpha/Smoke.py` 在图形会话中测试合成样本。默认使用临时本地模拟服务。设置 `ORBIT_TEST_UI_ONLY=1` 可跳过推理。安装匹配的助手后可启用 `ORBIT_TEST_NATIVE=1` 验证问答和快捷接入。将 `ORBIT_TEST_SDK` 指向装有 Python MCP SDK 的解释器可运行双客户端测试。调试包仅供本地测试，发布前重新执行常规构建。
 
 ## 开始使用
 
@@ -158,7 +166,8 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 | 复制路径 | ⌥⌘C |
 | 显示或隐藏排行 | <kbd>⌘</kbd> + <kbd>\</kbd> |
 | 调整排行宽度 | 拖动面板左边缘，双击恢复默认值 |
-| 查看权限说明 | ⌘, |
+| 设置 | ⌘, |
+| 询问 AI | ⇧⌘I |
 
 ## 扫描范围与统计口径
 
@@ -170,10 +179,10 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前分支版本为 **2.0.0-alpha.2**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前分支版本为 **2.0.0-beta.1**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
-git clone --branch alpha/2.0 https://github.com/wangheng86/Orbit.git
+git clone --branch beta/2.0 https://github.com/wangheng86/Orbit.git
 cd Orbit
 security find-identity -v -p codesigning
 ```
@@ -183,7 +192,7 @@ security find-identity -v -p codesigning
 ```sh
 export ORBIT_SIGN_IDENTITY='替换为你的开发证书指纹'
 ./build.sh
-open ".build/orbit-alpha/Orbit Alpha.app"
+open ".build/orbit-beta/Orbit Beta.app"
 ```
 
 也可以把指纹单独写入仓库根目录的 `.signing-identity`。该文件已被 Git 忽略，环境变量优先。构建脚本编译应用和测试工具，验证本地签名，并在 `dist/` 生成 ZIP 包。构建不会覆盖「应用程序」目录中的版本。
@@ -201,7 +210,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 .build/compare Design
 xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 .build/privacy
-".build/orbit-alpha/Orbit Alpha.app/Contents/MacOS/Orbit" --check
+".build/orbit-beta/Orbit Beta.app/Contents/MacOS/Orbit" --check
 ```
 
 - `activity-test` 核对时间戳、目录汇总和 Spotlight 查询。

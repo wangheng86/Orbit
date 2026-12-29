@@ -11,8 +11,8 @@ import AppKit
       exit(1)
     }
   }
-  static func shot(_ window: NSWindow, _ name: String) {
-    let v = window.contentView!
+  static func shot(_ window: NSWindow, _ name: String, view: NSView? = nil) {
+    let v = view ?? window.contentView!
     v.layoutSubtreeIfNeeded()
     guard let bmp = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
     v.cacheDisplay(in: v.bounds, to: bmp)
@@ -29,6 +29,40 @@ import AppKit
     let w = map.workspace
     do {
       check(!w.enabled, "default off")
+      let suite = "Orbit.Migration." + UUID().uuidString
+      let prefs = UserDefaults(suiteName: suite)!
+      let old: [String: Any] = [
+        "OrbitRankWidth": 356, "OrbitEnabled": true, "OrbitMCP": true, "OrbitAppearance": "Dark",
+        "OrbitSuggest": true,
+      ]
+      Preferences.migrate(prefs, from: old)
+      check(
+        prefs.integer(forKey: "OrbitRankWidth") == 356 && !prefs.bool(forKey: "OrbitMCP")
+          && !prefs.bool(forKey: "OrbitEnabled") && !prefs.bool(forKey: "OrbitSuggest"),
+        "migration boundary")
+      prefs.set(390, forKey: "OrbitRankWidth")
+      Preferences.migrate(prefs, from: old)
+      check(prefs.integer(forKey: "OrbitRankWidth") == 390, "migration once")
+      prefs.removePersistentDomain(forName: suite)
+      print("PASS fresh defaults and 1.0 migration")
+      if ProcessInfo.processInfo.environment["ORBIT_NATIVE_FIXTURE"] != nil {
+        var failed = 0
+        for name in ["Codex", "DeepSeek Harness"] {
+          do {
+            let reply = try await TextInference.ask(.assistant(name), "hello") { _ in }
+            check(reply == "ok", "assistant response")
+            print("PASS native", name)
+          } catch {
+            print("FAILED native", name, error)
+            failed += 1
+          }
+        }
+        check(failed == 0, "native sessions")
+        if ProcessInfo.processInfo.environment["ORBIT_ONLY_NATIVE"] != nil {
+          print("PASS all")
+          exit(0)
+        }
+      }
       let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false)
       defer { try? FileManager.default.removeItem(at: base) }
@@ -65,7 +99,16 @@ import AppKit
         for _ in 0..<2 {
           let receipt = try isolated.codex(exe, remove: false, owned: nil)
           check(receipt != nil, "Codex add")
-          _ = try isolated.codex(exe, remove: true, owned: receipt)
+          let moved = Registration(
+            binary: base.appendingPathComponent("中文 副本.app/Contents/MacOS/orbit-cli"), home: base,
+            environment: isolated.environment)
+          let repaired = try moved.codex(exe, remove: false, owned: receipt)
+          check(repaired != nil && repaired != receipt, "move")
+          do {
+            _ = try isolated.codex(exe, remove: true, owned: receipt)
+            check(false, "remove changed registration")
+          } catch {}
+          _ = try moved.codex(exe, remove: true, owned: repaired)
         }
         let content = try String(contentsOf: conf, encoding: .utf8)
         check(
@@ -95,6 +138,72 @@ import AppKit
         check(w.settings.page.frame.height > 75, "layout \(i)")
         shot(w.settings.window, "page-\(i)")
       }
+      w.settings.show(3)
+      await wait(0.15)
+      if let fixture = ProcessInfo.processInfo.environment["ORBIT_NATIVE_FIXTURE"],
+        w.installer.registration.environment["CODEX_HOME"] == fixture + "/registration"
+      {
+        w.preferences.set(false, forKey: "OrbitEnabled")
+        w.reconfigure()
+        await wait(0.12)
+        shot(w.settings.window, "connect-guide", view: w.settings.scroll.documentView)
+        func click(_ title: String) async {
+          let button = w.settings.page.arrangedSubviews.flatMap { $0.subviews }.compactMap {
+            $0 as? NSButton
+          }.first { $0.accessibilityLabel() == "Codex " + title }
+          check(button?.isEnabled == true, "button " + title)
+          button?.performClick(nil)
+          for _ in 0..<300 where w.installer.busy { await wait(0.04) }
+        }
+        await click("开启访问")
+        check(
+          w.sharing.running && w.sharing.active.isEmpty && Provider.current == nil
+            && w.preferences.data(forKey: "OrbitRegistration") != nil, "independent access")
+        await click("移除接入")
+        check(w.preferences.data(forKey: "OrbitRegistration") == nil, "removed")
+        w.preferences.set(false, forKey: "OrbitEnabled")
+        w.reconfigure()
+        await click("连接问答")
+        check(
+          w.enabled && !Preferences.external && !w.sharing.running
+            && Provider.current?.native == true, "independent chat")
+        Provider.saved = []
+        w.preferences.set(true, forKey: "OrbitMCP")
+        w.reconfigure()
+        print("PASS one-click controls and separate permissions")
+      }
+      w.settings.window.orderOut(nil)
+      let oldY = map.panel.scroll.contentView.bounds.minY
+      w.ask(item)
+      await wait(0.18)
+      shot(map.window!, "first-question")
+      w.questions.input.stringValue = "请分析这个项目"
+      let native = Provider.assistant("Codex")
+      w.settings.use(native)
+      check(
+        w.questions.input.stringValue == "请分析这个项目" && w.questions.target === item, "intact draft")
+      check(
+        w.questions.input.accessibilityLabel() == "问题"
+          && w.questions.provider.accessibilityLabel() == "问答助手", "accessible controls")
+      if ProcessInfo.processInfo.environment["ORBIT_NATIVE_FIXTURE"] != nil {
+        w.settings.show(3)
+        w.settings.runCheck(native)
+        for _ in 0..<250 where w.settings.checkTask != nil { await wait(0.04) }
+        check(
+          w.settings.verified == native && w.questions.input.stringValue == "请分析这个项目",
+          "verified status and draft")
+        shot(w.settings.window, "connected")
+        w.settings.window.orderOut(nil)
+        w.questions.start(native, "hello", "这是什么文件？")
+        for _ in 0..<250 where w.questions.task != nil { await wait(0.04) }
+        check(w.questions.history.contains("ok"), "native docked reply")
+        shot(map.window!, "chat")
+      }
+      w.questions.close()
+      check(
+        !map.panel.isHidden && map.panel.scroll.contentView.bounds.minY == oldY, "return to ranking"
+      )
+      print("PASS guided setup, verification, preserved draft, accessibility labels, return")
       let model = ProcessInfo.processInfo.environment["ORBIT_TEST_MODEL"] ?? "sample"
       let url = ProcessInfo.processInfo.environment["ORBIT_TEST_URL"] ?? "http://127.0.0.1:1234/v1"
       let provider = Provider(name: "测试服务", base: url, model: model)
@@ -113,18 +222,48 @@ import AppKit
       print("opening ask")
       w.ask(item)
       await wait(0.2)
-      shot(w.questions.window, "ask")
+      check(w.questions.window === map.window && map.panel.isHidden, "docked")
+      shot(map.window!, "ask")
       w.questions.input.stringValue = "文件是什么？"
       w.questions.submit()
       await wait(0.3)
-      check(w.questions.window.attachedSheet != nil, "preview sheet")
+      check(map.window?.attachedSheet != nil, "preview sheet")
       w.questions.stop()
-      w.questions.window.orderOut(nil)
+      w.questions.close()
+      await wait(0.35)
       print("PASS settings, ask, cancel preview")
       let launch = w.installer.registration.binary
       let status = try await Task.detached { try reg.run(launch, ["status", "--json"]) }.value
       check(String(decoding: status, as: UTF8.self).contains("authorized"), "signed CLI")
       print("PASS signed status")
+      if let sdk = ProcessInfo.processInfo.environment["ORBIT_TEST_SDK"],
+        let exe = Assistant.discover().first(where: { $0.product.name == "Codex" })?.commands.first
+      {
+        let client = Process()
+        client.executableURL = URL(fileURLWithPath: sdk)
+        client.arguments = [
+          ProcessInfo.processInfo.environment["ORBIT_CLIENTS"]!, launch.path, exe.path,
+        ]
+        try client.run()
+        var last: NSWindow?
+        for _ in 0..<1200 where client.isRunning {
+          if let sheet = map.window?.attachedSheet, sheet !== last {
+            last = sheet
+            func consent(_ view: NSView) -> NSButton? {
+              if let b = view as? NSButton, b.title == "仅共享统计" { return b }
+              return view.subviews.compactMap { consent($0) }.first
+            }
+            consent(sheet.contentView!)?.performClick(nil)
+          }
+          await wait(0.03)
+        }
+        if client.isRunning {
+          client.terminate()
+          check(false, "clients timeout")
+        }
+        check(client.terminationStatus == 0, "real MCP clients")
+        await wait(1.2)
+      }
       check(!w.suggestions.enabled, "proposals default off")
       for key in ["OrbitShow", "OrbitMarks", "OrbitFollow", "OrbitSuggest", "OrbitAllowNames"] {
         w.preferences.set(true, forKey: key)
@@ -278,14 +417,15 @@ import AppKit
       foreign.propose = true
       check(
         w.sharing.proposal(
-          UUID(), foreign, "orbit_withdraw", ["proposalID": proposed["proposalID"]!])["error"] != nil,
+          UUID(), foreign, "orbit_withdraw", ["proposalID": proposed["proposalID"]!])["error"]
+          != nil,
         "foreign withdrawal")
       w.sharing.revoke(owner)
       check(w.suggestions.items.isEmpty, "revoke")
       w.questions.present(node, total: node.size, count: 1)
       w.questions.history = "测试回答"
       w.questions.addSuggestion()
-      w.questions.window.orderOut(nil)
+      w.questions.close()
       check(w.suggestions.items.count == 1, "local question")
       let key = w.suggestions.items[0].id
       let replaced = base.appendingPathComponent("item-7")

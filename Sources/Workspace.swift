@@ -11,8 +11,11 @@ enum Preferences {
     #endif
     if testing { return UserDefaults(suiteName: "Orbit.Check." + UUID().uuidString)! }
     let d = UserDefaults.standard
+    migrate(d, from: d.persistentDomain(forName: "local.orbit.diskprototype") ?? [:])
+    return d
+  }()
+  static func migrate(_ d: UserDefaults, from old: [String: Any]) {
     if d.integer(forKey: "OrbitSchema") < 2 {
-      let old = d.persistentDomain(forName: "local.orbit.diskprototype") ?? [:]
       for key in [
         "OrbitAppearance", "OrbitChartTheme", "OrbitTimeMetric", "OrbitRankWidth",
         "scanProtectedLocations",
@@ -21,8 +24,7 @@ enum Preferences {
       }
       d.set(2, forKey: "OrbitSchema")
     }
-    return d
-  }()
+  }
   static var configured: Bool { store.bool(forKey: "OrbitEnabled") && !testing }
   static var external: Bool { configured && store.bool(forKey: "OrbitMCP") }
 }
@@ -129,6 +131,7 @@ struct Assistant: Equatable {
       DispatchQueue.main.async { [weak self] in
         guard let self, self.discovery == id else { return }
         self.matches = result
+        self.map.divider?.chat?.refreshChat()
         self.discovery = nil
         self.settings.refreshIfVisible()
       }
@@ -155,7 +158,12 @@ struct Assistant: Equatable {
     } else {
       sharing.stop()
     }
-    if !enabled { suggestions.clear() }
+    if !enabled {
+      settings.cancelCheck()
+      settings.verified = nil
+      settings.message = ""
+      suggestions.clear()
+    }
     questions.reset()
     settings.refreshIfVisible()
   }
@@ -188,11 +196,11 @@ struct Assistant: Equatable {
     questions.present(
       first, total: multi ? map.panel.tally.amount : first.size,
       count: multi ? map.panel.tally.rows.count : 1)
-    if !enabled || preferences.string(forKey: "OrbitModel")?.isEmpty != false { settings.show(3) }
+    if matches.isEmpty { discover() }
   }
 }
 
 extension MapView {
-  @objc func orbitSettings() { workspace.settings.show() }
+  @objc func orbitSettings() { workspace.settings.show(3) }
   @objc func askOrbit() { workspace.ask() }
 }

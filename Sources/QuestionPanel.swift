@@ -67,11 +67,8 @@ struct Evidence {
   }
 }
 
-@MainActor final class QuestionPanel: NSObject, NSWindowDelegate {
+@MainActor final class QuestionPanel: NSView {
   unowned let w: Workspace
-  let window = NSPanel(
-    contentRect: R(x: 0, y: 0, width: 484, height: 650),
-    styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
   let heading = NSTextField(labelWithString: "")
   let provider = NSPopUpButton(frame: .zero, pullsDown: false)
   let info = NSTextField(wrappingLabelWithString: "")
@@ -91,94 +88,225 @@ struct Evidence {
   var profile: Provider?
   var sample = false
   var output = ""
+  private let back = RankPanel.actionButton("chevron.left", "返回上一页")
+  private let gear = RankPanel.actionButton("gearshape", "配置助手")
+  private let erase = RankPanel.actionButton("square.and.pencil", "清除会话")
+  private let pin = RankPanel.actionButton("scope", "定位文件")
+  private let save = RankPanel.actionButton("text.badge.plus", "加入 AI 建议")
+  private let title = NSTextField(labelWithString: "询问 AI")
+  private let icon = NSImageView()
+  private let divider = NSBox()
+  private let edge = NSBox()
+  private let chat = NSScrollView()
+  private let intro = NSTextField(wrappingLabelWithString: "")
+  private let direct = ["Codex", "DeepSeek Harness"].map {
+    NSButton(title: "使用 " + $0, target: nil, action: nil)
+  }
+  @objc private func selectDirect(_ sender: NSButton) {
+    let agent = sender.tag == 0 ? "Codex" : "DeepSeek Harness"
+    w.settings.use(Provider.saved.first { $0.native && $0.agent == agent } ?? .assistant(agent))
+    window?.makeFirstResponder(input)
+  }
+  private let setup = NSButton(title: "连接助手…", target: nil, action: nil)
+  private var prompts = [NSButton]()
+  private var turns = [(String, String)]()
+  private weak var previewSheet: NSWindow?
+  override var isFlipped: Bool { true }
   init(_ workspace: Workspace) {
     w = workspace
-    super.init()
-    window.title = "询问 AI"
-    window.delegate = self
-    window.isReleasedWhenClosed = false
-    window.hidesOnDeactivate = false
-    window.isFloatingPanel = false
-    window.becomesKeyOnlyIfNeeded = false
-    let body = window.contentView!
-    func put(_ view: NSView, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
-      view.frame = R(x: x, y: y, width: width, height: height)
-      body.addSubview(view)
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.cornerRadius = 20
+    layer?.cornerCurve = .continuous
+    layer?.masksToBounds = true
+    setAccessibilityRole(.group)
+    setAccessibilityLabel("文件问答")
+    title.font = .systemFont(ofSize: 18, weight: .semibold)
+    heading.font = .systemFont(ofSize: 15, weight: .semibold)
+    heading.lineBreakMode = .byTruncatingMiddle
+    info.maximumNumberOfLines = 4
+    info.font = .systemFont(ofSize: 12)
+    info.textColor = .secondaryLabelColor
+    icon.contentTintColor = .controlAccentColor
+    [divider, edge].forEach { $0.boxType = .separator }
+    for (button, action) in [
+      (back, #selector(close)), (gear, #selector(manage)), (erase, #selector(clear)),
+      (save, #selector(addSuggestion)), (pin, #selector(locate)), (setup, #selector(manage)),
+      (send, #selector(submit)),
+    ] {
+      button.target = self
+      button.action = action
     }
-    func button(_ title: String, _ selector: Selector) -> NSButton {
-      let b = NSButton(title: title, target: self, action: selector)
-      b.bezelStyle = .rounded
-      return b
-    }
-    put(provider, 17, 602, 345, 30)
     provider.target = self
     provider.action = #selector(selectProvider)
-    provider.setAccessibilityLabel("本次问答助手")
-    put(button("管理服务…", #selector(manage)), 367, 602, 102, 30)
-    heading.font = .systemFont(ofSize: 19, weight: .semibold)
-    heading.lineBreakMode = .byTruncatingMiddle
-    put(heading, 21, 559, 274, 29)
-    put(button("加入 AI 建议", #selector(addSuggestion)), 297, 559, 108, 28)
-    put(button("定位", #selector(locate)), 407, 559, 59, 28)
-    info.textColor = .secondaryLabelColor
-    info.font = .systemFont(ofSize: 12)
-    info.maximumNumberOfLines = 3
-    put(info, 21, 497, 441, 59)
-    for (index, title) in ["哪个应用在用？", "为何这么大？", "能移走吗？"].enumerated() {
-      put(button(title, #selector(suggest(_:))), 17 + CGFloat(index) * 151, 458, 145, 30)
+    provider.setAccessibilityLabel("问答助手")
+    for (i, b) in direct.enumerated() {
+      b.tag = i
+      b.target = self
+      b.action = #selector(selectDirect(_:))
+      b.bezelStyle = .rounded
+      addSubview(b)
     }
-    let scroll = NSScrollView()
-    scroll.borderType = .bezelBorder
-    scroll.hasVerticalScroller = true
-    put(scroll, 20, 155, 444, 292)
-    answer.frame = scroll.contentView.bounds
+    setup.bezelStyle = .rounded
+    intro.font = .systemFont(ofSize: 14, weight: .medium)
+    intro.maximumNumberOfLines = 3
+    for text in ["它可能属于哪个应用？", "为什么占用这么大？", "移动它会有什么影响？"] {
+      let b = NSButton(title: text, target: self, action: #selector(suggest(_:)))
+      b.isBordered = false
+      b.alignment = .left
+      b.font = .systemFont(ofSize: 13)
+      b.image = NSImage(systemSymbolName: "arrow.up.left", accessibilityDescription: nil)
+      b.imagePosition = .imageLeading
+      b.contentTintColor = .controlAccentColor
+      prompts.append(b)
+      addSubview(b)
+    }
+    chat.hasVerticalScroller = true
+    chat.autohidesScrollers = true
+    chat.drawsBackground = false
     answer.isEditable = false
-    answer.isRichText = false
     answer.isSelectable = true
+    answer.drawsBackground = false
+    answer.isRichText = false
     answer.isAutomaticLinkDetectionEnabled = false
     answer.isVerticallyResizable = true
-    answer.autoresizingMask = [.width]
+    answer.autoresizingMask = .width
     answer.textContainer?.widthTracksTextView = true
-    answer.textContainerInset = NSSize(width: 9, height: 10)
-    answer.font = .systemFont(ofSize: 14)
-    answer.setAccessibilityLabel("回答和依据")
-    scroll.documentView = answer
+    answer.textContainerInset = NSSize(width: 4, height: 10)
+    answer.setAccessibilityLabel("对话记录")
+    chat.documentView = answer
+    name.title = "名称"
+    path.title = "路径线索"
+    context.title = "上下文"
+    path.setAccessibilityLabel("发送上级目录片段与应用线索")
+    context.toolTip = "附带之前的问答，发送前可预览"
     for b in [name, path, context] { b.controlSize = .small }
-    put(name, 20, 119, 72, 25)
-    put(path, 99, 119, 181, 25)
-    put(context, 288, 119, 176, 25)
-    input.placeholderString = "输入问题或继续追问"
+    input.placeholderString = "输入问题…"
     input.target = self
     input.action = #selector(submit)
     input.setAccessibilityLabel("问题")
     input.controlSize = .large
-    put(input, 20, 67, 325, 35)
-    send.target = self
-    send.action = #selector(submit)
+    input.bezelStyle = .roundedBezel
     send.bezelStyle = .rounded
     send.controlSize = .large
-    put(send, 347, 66, 121, 37)
-    status.textColor = .secondaryLabelColor
-    status.lineBreakMode = .byTruncatingMiddle
+    send.title = "预览…"
     status.font = .systemFont(ofSize: 12)
-    put(status, 21, 24, 326, 22)
-    put(button("清除会话", #selector(clear)), 367, 21, 102, 30)
+    status.textColor = .secondaryLabelColor
+    status.lineBreakMode = .byTruncatingTail
+    for v: NSView in [
+      title, back, gear, erase, save, pin, provider, heading, icon, info, divider, edge, chat,
+      intro, setup, name, path, context, input, send, status,
+    ] { addSubview(v) }
   }
-  func windowWillClose(_ notification: Notification) { stop() }
-  func reveal() {
-    if !window.isVisible {
-      if let main = w.map.window, let screen = main.screen {
-        let frame = screen.visibleFrame
-        window.setFrameTopLeftPoint(
-          P(
-            x: max(frame.minX, min(main.frame.maxX + 10, frame.maxX - window.frame.width)),
-            y: min(frame.maxY, max(frame.minY + window.frame.height, main.frame.maxY))))
-      } else {
-        window.center()
-      }
+  required init?(coder: NSCoder) { fatalError() }
+  override func draw(_ dirtyRect: NSRect) {
+    panelSurface.setFill()
+    bounds.fill()
+  }
+  override func layout() {
+    super.layout()
+    let x = bounds.width
+    let h = bounds.height
+    guard x >= 240, h > 360 else { return }
+    back.frame = R(x: 9, y: 12, width: 32, height: 32)
+    title.frame = R(x: 45, y: 16, width: x - 166, height: 26)
+    for (i, b) in [gear, erase, save].enumerated() {
+      b.frame = R(x: x - 43 - CGFloat(i) * 33, y: 12, width: 32, height: 32)
     }
-    window.makeKeyAndOrderFront(nil)
-    window.makeFirstResponder(input)
+    provider.frame = R(x: 15, y: 50, width: x - 30, height: 30)
+    icon.frame = R(x: 18, y: 94, width: 22, height: 22)
+    heading.frame = R(x: 48, y: 94, width: x - 98, height: 23)
+    pin.frame = R(x: x - 43, y: 89, width: 32, height: 32)
+    info.frame = R(x: 19, y: 122, width: x - 38, height: 64)
+    let y = 128 + min(64, ceil(info.cell?.cellSize(forBounds: info.bounds).height ?? 50))
+    divider.frame = R(x: 18, y: y, width: x - 36, height: 1)
+    let bottom = h - 113
+    edge.frame = R(x: 18, y: bottom, width: x - 36, height: 1)
+    chat.frame = R(x: 10, y: y + 1, width: x - 20, height: max(0, bottom - y - 3))
+    answer.setFrameSize(
+      NSSize(
+        width: chat.contentSize.width, height: max(answer.frame.height, chat.contentSize.height)))
+    intro.frame = R(x: 19, y: y + 22, width: x - 38, height: 60)
+    var pos = y + 73
+    for b in direct where !b.isHidden {
+      b.frame = R(x: 15, y: pos, width: x - 30, height: 35)
+      pos += 39
+    }
+    setup.frame = R(x: 15, y: pos, width: x - 30, height: 34)
+    for (index, b) in prompts.enumerated() {
+      b.frame = R(x: 19, y: y + 53 + CGFloat(index) * 35, width: x - 38, height: 31)
+    }
+    name.frame = R(x: 18, y: bottom + 7, width: 61, height: 23)
+    path.frame = R(x: 82, y: bottom + 7, width: 88, height: 23)
+    context.frame = R(x: 174, y: bottom + 7, width: x - 190, height: 23)
+    input.frame = R(x: 16, y: h - 78, width: x - 116, height: 35)
+    send.frame = R(x: x - 96, y: h - 79, width: 82, height: 37)
+    status.frame = R(x: 19, y: h - 34, width: x - 36, height: 22)
+    status.toolTip = status.stringValue
+  }
+  func refreshChat() {
+    let ready = w.enabled && profile != nil
+    let started = !turns.isEmpty || task != nil
+    chat.isHidden = !started
+    intro.isHidden = started
+    setup.isHidden = ready || started
+    prompts.forEach { $0.isHidden = !ready || started }
+    intro.stringValue = ready ? "想了解这个项目的哪一面？" : "连接助手后即可提问。\n使用助手默认模型，无需单独填密钥。"
+    if !ready && profile != nil { intro.stringValue = "AI 协作已暂停或关闭。请先恢复连接。" }
+    provider.isHidden = profile == nil
+    for (agent, b) in zip(["Codex", "DeepSeek Harness"], direct) {
+      b.isHidden =
+        profile != nil || started
+        || !w.matches.contains(where: { $0.product.name == agent && !$0.commands.isEmpty })
+    }
+    setup.title = profile == nil ? "更多连接方式…" : "恢复问答…"
+    save.isEnabled = !history.isEmpty && task == nil && !sample && evidence?.optionalName != nil
+    erase.isEnabled = true
+    pin.isEnabled = target != nil && !w.map.panel.reviewing
+    needsLayout = true
+  }
+  private func transcript(_ streaming: (String, String)? = nil) {
+    let body = NSMutableAttributedString()
+    func append(_ text: String, _ font: NSFont, _ color: NSColor) {
+      let p = NSMutableParagraphStyle()
+      p.lineSpacing = 3
+      p.paragraphSpacing = 5
+      body.append(
+        NSAttributedString(
+          string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p]))
+    }
+    for (q, a) in turns + (streaming.map { [$0] } ?? []) {
+      append("你\n", .systemFont(ofSize: 12, weight: .semibold), .secondaryLabelColor)
+      append(q + "\n", .systemFont(ofSize: 14, weight: .medium), .labelColor)
+      append(
+        (profile?.name ?? "AI") + "\n", .systemFont(ofSize: 12, weight: .semibold),
+        .controlAccentColor)
+      append((a.isEmpty ? "正在思考…" : a) + "\n\n", .systemFont(ofSize: 14), .labelColor)
+    }
+    answer.textStorage?.setAttributedString(body)
+    refreshChat()
+    answer.scrollToEndOfDocument(nil)
+  }
+  @objc func close() {
+    guard let host = w.map.divider, host.chat === self else { return }
+    stop()
+    host.chat = nil
+    removeFromSuperview()
+    host.arrange()
+    w.map.window?.makeFirstResponder(
+      w.map.panel.reviewing ? w.map.panel.review.table : w.map.panel.rows)
+  }
+  func reveal() {
+    guard let host = w.map.divider else { return }
+    w.sharing.takeOver()
+    w.map.inspector.dismiss()
+    if !host.shown { host.setShown(true, animated: false) }
+    host.chat = self
+    if superview !== host { host.addSubview(self) }
+    host.arrange()
+    update()
+    window?.makeKeyAndOrderFront(nil)
+    window?.makeFirstResponder(input)
   }
   func present(_ node: Node, total: Int, count: Int) {
     if target !== node || count > 1 || sample || scan != w.scanID {
@@ -194,19 +322,6 @@ struct Evidence {
     update()
     reveal()
   }
-  func example(_ profile: Provider) {
-    reset()
-    sample = true
-    target = nil
-    scan = w.scanID
-    evidence = Evidence(
-      Node("OrbitDemo.disk", 4096), count: 1, total: 4096,
-      url: URL(fileURLWithPath: "/OrbitDemo.disk"), filtered: false)
-    self.profile = profile
-    input.stringValue = "这个 .disk 文件可能是什么？请简短说明依据。"
-    update()
-    reveal()
-  }
   func update() {
     let services = Provider.saved
     if profile == nil || !services.contains(where: { $0.id == profile?.id }) {
@@ -215,9 +330,15 @@ struct Evidence {
     provider.removeAllItems()
     for (i, s) in services.enumerated() { provider.addItem(withTitle: "\(i+1) · " + s.title) }
     if let i = services.firstIndex(where: { $0.id == profile?.id }) { provider.selectItem(at: i) }
+    icon.image = NSImage(
+      systemSymbolName: target?.folder == true ? "folder.fill" : "doc.fill",
+      accessibilityDescription: nil)
     heading.stringValue = evidence?.title ?? "请重新选择文件"
     heading.toolTip = heading.stringValue
-    info.stringValue = [evidence?.stats, evidence?.application].compactMap { $0 }.joined(
+    info.stringValue = [
+      evidence?.stats.replacingOccurrences(
+        of: #"(?m)^\[[123]\] "#, with: "", options: .regularExpression), evidence?.application,
+    ].compactMap { $0 }.joined(
       separator: "\n")
     info.toolTip = info.stringValue
     name.isEnabled = evidence?.optionalName != nil
@@ -225,13 +346,14 @@ struct Evidence {
     path.toolTip = evidence?.optionalPath
     context.isEnabled = !history.isEmpty
     status.stringValue =
-      !w.enabled
-      ? "请先启用 AI 协作" : profile == nil ? "请添加服务" : sample ? "合成样例 · 发送前可核对内容" : "已锁定目标 · 仅发送预览内容"
+      profile == nil
+      ? "选择助手后即可预览问题"
+      : !w.enabled ? "问答已暂停" : w.settings.verified == profile ? "已验证 · 仅发送预览内容" : "已选择助手 · 发送前可预览"
+    refreshChat()
     send.isEnabled = w.enabled && profile != nil && evidence != nil
   }
   func switchProvider(_ p: Provider) {
     if profile != p {
-      if profile != nil { input.stringValue = "" }
       reset()
     }
     profile = p
@@ -267,18 +389,22 @@ struct Evidence {
   }
   @objc func suggest(_ sender: NSButton) {
     input.stringValue = sender.title
-    window.makeFirstResponder(input)
+    window?.makeFirstResponder(input)
   }
   func stop() {
-    if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+    if let sheet = previewSheet, sheet.sheetParent === window {
+      window?.endSheet(sheet, returnCode: .cancel)
+    }
     runID = UUID()
     task?.cancel()
     task = nil
-    send.title = "预览发送…"
+    send.title = "预览…"
+    transcript()
     status.stringValue = "已停止"
   }
   func reset() {
     stop()
+    turns = []
     history = ""
     output = ""
     answer.string = ""
@@ -293,6 +419,7 @@ struct Evidence {
   }
   func invalidate() {
     if evidence == nil { return }
+    close()
     target = nil
     evidence = nil
     clear()
@@ -303,7 +430,7 @@ struct Evidence {
       stop()
       return
     }
-    guard w.enabled, window.attachedSheet == nil, w.map.window?.attachedSheet == nil,
+    guard let window, w.enabled, window.attachedSheet == nil,
       !w.map.panel.cleaning, !w.map.scanning, let profile, let evidence,
       sample || (scan == w.scanID && target != nil)
     else { return }
@@ -317,7 +444,7 @@ struct Evidence {
       history: context.state == .on ? history : "", question: question)
     let a = NSAlert()
     a.messageText = "发送给 " + profile.title + "？"
-    a.informativeText = profile.base + "\n请检查问题、路径和上下文。服务可能保留记录或产生费用。"
+    a.informativeText = profile.destination + "\n请检查问题、路径和上下文。服务可能保留记录或产生费用。"
     let s = NSScrollView(frame: R(x: 0, y: 0, width: 420, height: 220))
     s.hasVerticalScroller = true
     s.borderType = .bezelBorder
@@ -334,6 +461,7 @@ struct Evidence {
     a.addButton(withTitle: "取消")
     a.addButton(withTitle: "发送")
     let id = runID
+    previewSheet = a.window
     a.beginSheetModal(for: window) { [weak self] response in
       guard let self, response == .alertSecondButtonReturn, self.runID == id, self.w.enabled,
         self.scan == self.w.scanID, self.profile == profile, !self.w.map.scanning
@@ -346,7 +474,10 @@ struct Evidence {
     runID = id
     send.title = "停止"
     output = ""
-    answer.string = history
+    transcript((question, ""))
+    intro.isHidden = true
+    chat.isHidden = false
+    prompts.forEach { $0.isHidden = true }
     status.stringValue = "正在等待回答…"
     let old = history
     task = Task { [weak self] in
@@ -354,7 +485,8 @@ struct Evidence {
       defer {
         if self.runID == id {
           self.task = nil
-          self.send.title = "预览发送…"
+          self.send.title = "预览…"
+          self.refreshChat()
         }
       }
       do {
@@ -362,12 +494,16 @@ struct Evidence {
           DispatchQueue.main.async {
             guard let self, self.runID == id, self.task != nil else { return }
             self.output += part
-            self.answer.string = old + "\n" + question + "\n" + self.output
+            self.transcript((question, self.output))
           }
         }
         guard self.runID == id, self.w.enabled else { return }
         self.history = String((old + "\n" + question + "\n" + value + "\n").suffix(24000))
-        self.answer.string = self.history
+        self.turns.append((question, value))
+        if self.turns.count > 12 { self.turns.removeFirst() }
+        self.transcript()
+        self.w.settings.verified = profile
+        self.w.settings.refreshIfVisible()
         self.answer.scrollToEndOfDocument(nil)
         self.context.isEnabled = true
         self.context.state = .on
@@ -377,7 +513,10 @@ struct Evidence {
       } catch {
         guard self.runID == id else { return }
         let reason = (error as? ConnectError)?.message ?? "无法连接或响应异常。请检查服务、网络和登录状态。"
-        self.answer.string = old + "\n" + reason + "\n问题已保留，可重新发送。"
+        self.turns.append((question, reason + "\n问题已保留，可重新发送。"))
+        self.transcript()
+        self.w.settings.verified = nil
+        self.w.settings.refreshIfVisible()
         self.status.stringValue = "请求失败"
         self.w.record("问答失败")
       }

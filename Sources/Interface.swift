@@ -898,6 +898,7 @@ final class WidthHandle:NSView {
 // Draw the map and panel on one canvas. Fraction animates both frames together.
 final class OrbitSplit:NSView {
     weak var map:MapView?
+    weak var chat:QuestionPanel?
     let grip = WidthHandle()
     var preferred = Preferences.store.double(forKey:"OrbitRankWidth")
     var actualWidth:CGFloat {min(max(310,preferred),540,max(0,bounds.width-476))}
@@ -933,6 +934,7 @@ final class OrbitSplit:NSView {
     func setShown(_ value:Bool,animated:Bool) {
         guard let map else {return}
         map.finishIntro()
+        if !value {chat?.close()}
         if !value && map.panel.tally.active {map.panel.setSum(false)}
         timer?.invalidate()
         shown = value
@@ -963,10 +965,11 @@ final class OrbitSplit:NSView {
         let width = actualWidth
         let leading = round(bounds.width-(width+12)*fraction)
         let panel = map.panel
-        panel.isHidden = fraction == 0
+        panel.isHidden = fraction == 0 || chat != nil
         grip.isHidden = fraction != 1
         panel.alphaValue = fraction
         panel.frame = R(x:leading,y:1,width:width,height:max(0,bounds.height-13))
+        chat?.frame = panel.frame
         grip.frame = R(x:leading-16,y:20,width:16,height:max(0,bounds.height-40))
         let canvasWidth = max(0,leading-16*fraction)
         let strip = map.recent.space

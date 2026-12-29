@@ -73,13 +73,19 @@ struct Registration {
     return data
   }
   func codex(_ exe: URL, remove: Bool, owned: Data?) throws -> Data? {
+    func command(_ data: Data) -> String? {
+      guard let item = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let t = item["transport"] as? [String: Any]
+      else { return nil }
+      return t["command"] as? String
+    }
     func read() throws -> Data {
       let data = try run(exe, ["mcp", "get", "orbit", "--json"])
       if data.isEmpty { return data }
       guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
         let transport = obj["transport"] as? [String: Any],
         transport["args"] as? [String] == ["mcp", "serve"],
-        transport["command"] as? String == binary.path,
+        transport["command"] is String,
         (transport["env"] as? [String: Any] ?? [:]).isEmpty
       else { throw ConnectError("同名配置属其他程序或已改变，已保留。") }
       return try JSONSerialization.data(withJSONObject: obj, options: .sortedKeys)
@@ -93,11 +99,14 @@ struct Registration {
     }
     if !old.isEmpty {
       guard old == owned else { throw ConnectError("同名服务已存在，未接管外部注册。") }
-      return old
+      if command(old) == binary.path { return old }
+      guard try read() == old else { throw ConnectError("注册项已变化，请重新核对。") }
     }
     _ = try run(exe, ["mcp", "add", "orbit", "--", binary.path, "mcp", "serve"])
     let verified = try read()
-    guard !verified.isEmpty else { throw ConnectError("注册后未找到服务，请检查 Codex。") }
+    guard !verified.isEmpty, command(verified) == binary.path else {
+      throw ConnectError("注册后未找到服务，请检查 Codex。")
+    }
     return verified
   }
 }
@@ -136,7 +145,7 @@ struct Registration {
     } catch { message = error.localizedDescription }
     workspace.settings.refreshIfVisible()
   }
-  func run(_ exe: URL, action: String) {
+  func run(_ exe: URL, action: String, quick: Bool = false) {
     guard !busy else { return }
     busy = true
     message = "正在检查…"
@@ -157,6 +166,10 @@ struct Registration {
           let data = try reg.run(exe, ["--version"])
           return ("版本检查 · " + String(String(decoding: data, as: UTF8.self).prefix(80)), nil)
         }
+        if quick {
+          try AgentSession.checked(
+            exe, rule: #"identifier "codex" and certificate leaf[subject.OU] = "2DC432GLL2""#)
+        }
         let receipt = try reg.codex(exe, remove: action == "remove", owned: old)
         return (receipt == nil ? "已移除 Codex 注册" : "已注册，请在 Codex 重新加载 MCP 服务。", receipt)
       }
@@ -167,6 +180,7 @@ struct Registration {
           self.message = value.0
           if action == "add" || action == "remove" {
             self.workspace.preferences.set(value.1, forKey: "OrbitRegistration")
+            if action == "add" && quick { self.workspace.settings.enableAccess() }
             if action == "remove" { self.workspace.sharing.revokeAll() }
           }
         case .failure(let error): self.message = error.localizedDescription

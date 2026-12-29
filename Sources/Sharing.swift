@@ -112,7 +112,7 @@ import AppKit
     guard listener == nil, workspace.enabled, Preferences.external else { return }
     let fd = orbit_listen()
     guard fd >= 0 else {
-      problem = "无法打开本机连接，请检查是否已有另一个 Alpha 正在运行。"
+      problem = "无法打开本机连接，请检查是否已有另一个 Orbit 测试版 正在运行。"
       return
     }
     problem = nil
@@ -552,7 +552,7 @@ extension Sharing {
     }
     guard args["revision"] as? String == revision else { return Wire.error("STALE_VIEW") }
     guard presenter == nil || presenter == id else { return Wire.error("UI_BUSY") }
-    guard m.window?.attachedSheet == nil, !m.recent.loading, !m.panel.tally.active, !m.grouped,
+    guard m.divider?.chat == nil,m.window?.attachedSheet == nil, !m.recent.loading, !m.panel.tally.active, !m.grouped,
       g.root.contains(m.recentScope ?? m.realDirectory), m.panel.rows.selectedRow < 0
     else { return Wire.error("UI_BUSY") }
     let mark = tool == "orbit_annotate"

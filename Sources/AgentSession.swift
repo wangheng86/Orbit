@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-// One process per turn. The assistant receives no service credential. Only the
-// reviewed prompt can reach a model, through a single-use authenticated relay.
+// One process per turn. Native sessions use the assistant's own login and model.
+// Only explicitly configured endpoint profiles use the single-use relay.
 final class AgentSession: @unchecked Sendable {
   typealias Obj = Wire.Object
   private let lock = NSLock()
@@ -31,12 +31,35 @@ final class AgentSession: @unchecked Sendable {
       return "\"" + path + "\""
     }
     let appPath = Bundle.main.bundleURL.resolvingSymlinksInPath().path
-    let profile = """
+    var profile = """
       (version 1)(allow default)(deny network*)
       (allow network-outbound (remote ip "localhost:\(port)"))
       (deny file-read* (require-all (subpath \(try quote(home))) (require-not (subpath \(try quote(allowed.path)))) (require-not (subpath \(try quote(appPath))))))
       (deny file-write* (require-not (require-any (subpath \(try quote(dir.path))) (literal "/dev/null"))))
       """
+    if port == 0 {
+      // The signed host owns its runtime. Protect the scan and the rest of
+      // the user's home. Never let Codex edit login or configuration files.
+      var runtime = ""
+      if let root = env["CODEX_HOME"] {
+        guard URL(fileURLWithPath: root).standardizedFileURL.pathComponents.count >= 3 else {
+          throw invalid
+        }
+        let paths = [
+          "tmp", ".tmp", "skills/.system", "log", "logs", "cache", "sessions", "shell_snapshots",
+        ]
+        runtime = try paths.map { "(subpath " + (try quote(root + "/" + $0)) + ")" }.joined(
+          separator: " ")
+        for path in ["skills", "installation_id"] {
+          runtime += " (literal " + (try quote(root + "/" + path)) + ")"
+        }
+      }
+      profile = """
+        (version 1)(allow default)
+        (deny file-write* (require-not (require-any (subpath \(try quote(dir.path))) (literal "/dev/null") \(runtime))))
+        (deny process-exec (require-not (subpath \(try quote(allowed.path)))))
+        """
+    }
     p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
     p.arguments = ["-p", profile] + command
     p.environment = env
@@ -52,7 +75,7 @@ final class AgentSession: @unchecked Sendable {
     child = p
     return p
   }
-  private func checked(_ url: URL, rule: String) throws {
+  static func checked(_ url: URL, rule: String) throws {
     var code: SecStaticCode?
     var requirement: SecRequirement?
     guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == 0, let code,
@@ -71,12 +94,38 @@ final class AgentSession: @unchecked Sendable {
       let exe = Assistant.discover().first(where: { $0.product.name == agent })?.commands.first?
         .resolvingSymlinksInPath()
     else { throw ConnectError("未找到助手的命令行程序。") }
+    let native = port == 0
+    var home = FileManager.default.homeDirectoryForCurrentUser.path
+    #if ORBIT_TEST
+      if native && CommandLine.arguments.contains("--alpha-check") {
+        guard let temp = ProcessInfo.processInfo.environment["ORBIT_NATIVE_FIXTURE"] else {
+          throw invalid
+        }
+        home = temp
+      }
+    #endif
+    if native { env["HOME"] = home }
+    if agent == "Codex" && native {
+      try Self.checked(
+        exe, rule: "identifier \"codex\" and certificate leaf[subject.OU] = \"2DC432GLL2\"")
+      env["CODEX_HOME"] = home + "/.codex"
+      #if !ORBIT_TEST
+        if let custom = ProcessInfo.processInfo.environment["CODEX_HOME"], custom.hasPrefix("/") {
+          env["CODEX_HOME"] = custom
+        }
+      #endif
+      env["CODEX_SQLITE_HOME"] = dir.path
+      return try run(
+        [exe.path, "app-server", "--listen", "stdio://", "--log-dir", dir.path], env: env, dir: dir,
+        port: 0, allowed: exe)
+    }
     if agent == "Claude Code" {
-      try checked(
+      try Self.checked(
         exe,
         rule:
           "identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\""
       )
+      guard !native else { throw invalid }
       env["ANTHROPIC_BASE_URL"] = base
       env["ANTHROPIC_API_KEY"] = secret
       env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
@@ -91,12 +140,21 @@ final class AgentSession: @unchecked Sendable {
       let app = Assistant.discover().first(where: { $0.product.name == agent })?.applications.first,
       app.appendingPathComponent("Contents/Resources/runtime/cli/bin/dsh").path == exe.path
     else { throw invalid }
-    try checked(
+    try Self.checked(
       app, rule: "identifier \"com.deepseek.dsh\" and certificate leaf[subject.OU] = \"NAN929V4UM\""
     )
     env["DSH_HOME"] = dir.appendingPathComponent("dsh").path
     env["ORBIT_RELAY"] = secret
-    let cmd = [exe.path, "--profile", "acp"]
+    var cmd = [exe.path, "--profile", "acp"]
+    if native {
+      env["ELECTRON_RUN_AS_NODE"] = "1"
+      cmd = [
+        app.appendingPathComponent("Contents/MacOS/DeepSeek Harness").path, "--expose-internals",
+        app.appendingPathComponent(
+          "Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"
+        ).path, "--profile", "acp",
+      ]
+    }
     let cfg = try run(cmd + ["--dump-default-config"], env: env, dir: dir, port: port, allowed: app)
     let data = (cfg.standardOutput as! Pipe).fileHandleForReading.readDataToEndOfFile()
     cfg.waitUntilExit()
@@ -114,6 +172,31 @@ final class AgentSession: @unchecked Sendable {
       }
     }
     guard patches.count > 7 else { throw invalid }
+    if native {
+      guard
+        Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+          == "0.2.1-rc.5"
+      else { throw ConnectError("此 DSH 版本尚未验证工具隔离，请改用 MCP。") }
+      let root = home + "/.dsh"
+      // Keep the built-in ACP model and let the signed DSH credentials plugin
+      // handle authentication. No custom plugins, credential copies or Orbit API keys.
+      patches.append(["id": "credentials", "config": ["dshHome": root, "watch": false] as Obj])
+      #if ORBIT_TEST
+        if CommandLine.arguments.contains("--alpha-check") {
+          let fixture = URL(fileURLWithPath: root + "/test.json")
+          patches += try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [Obj]
+          env["TEST_KEY"] = "fixture"
+        }
+      #endif
+      env.removeValue(forKey: "ORBIT_RELAY")
+      patches.append([
+        "id": "session-persistence-jsonl",
+        "config": ["root": dir.appendingPathComponent("sessions").path],
+      ])
+      let file = dir.appendingPathComponent("text-only.json")
+      try JSONSerialization.data(withJSONObject: patches).write(to: file)
+      return try run(cmd + ["--patch", file.path], env: env, dir: dir, port: 0, allowed: app)
+    }
     let provider: Obj = [
       "api": "openai-completions", "baseURL": base + "/v1", "apiKeyEnv": "ORBIT_RELAY",
       "models": [
@@ -316,6 +399,23 @@ final class AgentSession: @unchecked Sendable {
     try FileManager.default.createDirectory(
       at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: dir) }
+    if provider.native {
+      let process = try command(agent, dir, 0)
+      defer {
+        stop()
+        process.waitUntilExit()
+      }
+      do {
+        let value =
+          try agent == "Codex"
+          ? codex(process, prompt) : talk(process, agent == "Claude Code", dir, prompt)
+        guard !value.isEmpty, value.utf8.count <= 65536 else { throw invalid }
+        return value
+      } catch {
+        if let error = error as? ConnectError, error.message != invalid.message { throw error }
+        throw ConnectError(agent + " 未完成问答。请检查助手登录、默认模型与版本。未切换到其他服务。")
+      }
+    }
     let (fd, port) = try openRelay()
     defer {
       stop()
@@ -402,5 +502,90 @@ final class AgentSession: @unchecked Sendable {
           }
         }
       }, onCancel: { self.stop() })
+  }
+}
+
+extension AgentSession {
+  // Fail closed on older servers that silently ignore isolation flags. The capability
+  // probe has no user input. The real request carries neither model nor credentials.
+  private func codex(_ process: Process, _ prompt: String) throws -> String {
+    let input = (process.standardInput as! Pipe).fileHandleForWriting
+    let output = (process.standardOutput as! Pipe).fileHandleForReading
+    defer { try? input.close() }
+    var buffer = Data()
+    func send(_ id: Int?, _ method: String, _ params: Obj) throws {
+      var msg: Obj = ["method": method, "params": params]
+      if let id { msg["id"] = id }
+      var bytes = try JSONSerialization.data(withJSONObject: msg)
+      bytes.append(10)
+      try input.write(contentsOf: bytes)
+    }
+    func next() throws -> Obj {
+      while buffer.firstIndex(of: 10) == nil {
+        let data = output.availableData
+        guard !data.isEmpty, buffer.count < 4_194_304 else { throw invalid }
+        buffer.append(data)
+      }
+      let end = buffer.firstIndex(of: 10)!
+      defer { buffer.removeSubrange(...end) }
+      guard let msg = try JSONSerialization.jsonObject(with: buffer[..<end]) as? Obj,
+        msg["method"] == nil || msg["id"] == nil
+      else { throw invalid }
+      return msg
+    }
+    func call(_ id: Int, _ method: String, _ params: Obj) throws -> Obj {
+      try send(id, method, params)
+      while true {
+        let m = try next()
+        if m["id"] as? Int == id {
+
+          return m
+        }
+      }
+    }
+    let hello = try call(
+      1, "initialize",
+      [
+        "clientInfo": ["name": "orbit", "title": "Orbit", "version": "2.0"],
+        "capabilities": ["experimentalApi": true],
+      ])
+    guard hello["result"] != nil else { throw invalid }
+    try send(nil, "initialized", [:])
+    var options: Obj = [
+      "isolatedDynamicTools": true, "ephemeral": true, "dynamicTools": [], "environments": [],
+      "selectedCapabilityRoots": [], "useSearchMcp": false,
+    ]
+    let probe = try call(2, "thread/start", options)
+    guard let error = probe["error"] as? Obj, let message = error["message"] as? String,
+      message.contains("isolated dynamic tools require explicit baseInstructions")
+    else { throw ConnectError("当前 Codex 不支持独立无工具问答，请更新 Codex。") }
+    options["baseInstructions"] = "Answer the user using only the supplied text. No tools."
+    options["developerInstructions"] = "Explain file metadata only. Never perform actions."
+    guard let start = try call(3, "thread/start", options)["result"] as? Obj,
+      let thread = start["thread"] as? Obj, thread["ephemeral"] as? Bool == true,
+      let sandbox = start["sandbox"] as? Obj, sandbox["type"] as? String == "readOnly",
+      sandbox["networkAccess"] as? Bool == false, let tid = thread["id"] as? String
+    else { throw invalid }
+    try send(4, "turn/start", ["threadId": tid, "input": [["type": "text", "text": prompt]]])
+    var result = ""
+    while true {
+      let msg = try next()
+      guard msg["error"] == nil else { throw invalid }
+      guard let method = msg["method"] as? String, let params = msg["params"] as? Obj,
+        params["threadId"] as? String == tid
+      else { continue }
+      if method == "item/started" || method == "item/completed" {
+        guard let item = params["item"] as? Obj, let type = item["type"] as? String,
+          ["userMessage", "agentMessage", "reasoning", "plan"].contains(type)
+        else { throw invalid }
+        if method == "item/completed", type == "agentMessage", let text = item["text"] as? String {
+          result = text
+        }
+      }
+      if method == "turn/completed" {
+        guard (params["turn"] as? Obj)?["status"] as? String == "completed" else { throw invalid }
+        return result
+      }
+    }
   }
 }

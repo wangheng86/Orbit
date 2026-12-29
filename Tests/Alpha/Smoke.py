@@ -9,7 +9,91 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class Echo(BaseHTTPRequestHandler):
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.headers.get("Content-Encoding") == "zstd":
+            raw = subprocess.check_output(["zstd", "-qd"], input=raw)
+        body = json.loads(raw)
+        if (
+            self.path.endswith("/responses")
+            or self.path.startswith("/v1/messages")
+            or body.get("model") == "fixture"
+        ):
+            assert not body.get("tools") and "OrbitDemo" not in str(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if self.path.endswith("/responses"):
+                assert body["model"] == "gpt-5"
+                item = dict(
+                    type="message",
+                    id="msg_123",
+                    role="assistant",
+                    content=[dict(type="output_text", text="ok")],
+                )
+                events = [
+                    dict(type="response.created", response=dict(id="r1")),
+                    dict(type="response.output_item.done", item=item, output_index=0),
+                    dict(
+                        type="response.completed",
+                        response=dict(id="r1", status="completed", output=[item]),
+                    ),
+                ]
+            elif self.path.startswith("/v1/messages"):
+                events = [
+                    dict(
+                        type="message_start",
+                        message=dict(
+                            id="msg_test",
+                            type="message",
+                            role="assistant",
+                            model=body["model"],
+                            content=[],
+                            usage=dict(input_tokens=2, output_tokens=0),
+                        ),
+                    ),
+                    dict(
+                        type="content_block_start",
+                        index=0,
+                        content_block=dict(type="text", text=""),
+                    ),
+                    dict(
+                        type="content_block_delta",
+                        index=0,
+                        delta=dict(type="text_delta", text="ok"),
+                    ),
+                    dict(type="content_block_stop", index=0),
+                    dict(
+                        type="message_delta",
+                        delta=dict(stop_reason="end_turn"),
+                        usage=dict(output_tokens=1),
+                    ),
+                    dict(type="message_stop"),
+                ]
+            else:
+                events = [
+                    dict(
+                        choices=[
+                            dict(
+                                index=0,
+                                delta=dict(role="assistant", content="ok"),
+                                finish_reason=None,
+                            )
+                        ]
+                    ),
+                    dict(choices=[dict(index=0, delta={}, finish_reason="stop")]),
+                ]
+            for e in events:
+                self.wfile.write(
+                    (
+                        ("event: " + e["type"] + "\n" if "type" in e else "")
+                        + "data: "
+                        + json.dumps(e)
+                        + "\n\n"
+                    ).encode()
+                )
+            if not "type" in events[0]:
+                self.wfile.write(b"data: [DONE]\n\n")
+            return
         assert self.path == "/v1/chat/completions"
         assert "tools" not in body and "OrbitDemo" not in str(body)
         assert body["messages"][0]["content"].endswith("是什么？")
@@ -27,12 +111,58 @@ cwd = root / ".build/alpha"
 cwd.mkdir(exist_ok=True, parents=True)
 with ThreadingHTTPServer(("127.0.0.1", 0), Echo) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    env = dict(os.environ, ORBIT_TEST_MCP=str(root / "Tests/Alpha/MCP.py"))
+    env = dict(
+        os.environ,
+        ORBIT_CLIENTS=str(root / "Tests/Beta/Clients.py"),
+        ORBIT_TEST_MCP=str(root / "Tests/Alpha/MCP.py"),
+    )
     env.setdefault("ORBIT_TEST_URL", "http://127.0.0.1:%d/v1" % server.server_port)
     with tempfile.TemporaryDirectory(dir="/private/tmp") as location:
-        install = pathlib.Path(location) / "Orbit Alpha.app"
+        if env.get("ORBIT_TEST_NATIVE") == "1":
+            env["ORBIT_NATIVE_FIXTURE"] = location
+            env["CODEX_HOME"] = location + "/registration"
+            pathlib.Path(env["CODEX_HOME"]).mkdir()
+        url = "http://127.0.0.1:%d" % server.server_port
+
+        here = pathlib.Path(location)
+        (here / ".codex").mkdir()
+        (here / ".codex/installation_id").write_text(
+            "00000000-0000-4000-8000-000000000001"
+        )
+        (here / ".codex/config.toml").write_text(
+            f'model="gpt-5"\nmodel_provider="stub"\n[model_providers.stub]\nname="Stub"\nbase_url="{url}/v1"\nwire_api="responses"\n'
+        )
+        (here / ".dsh").mkdir()
+        (here / ".dsh/test.json").write_text(
+            json.dumps(
+                [
+                    dict(
+                        id="llm-pi-ai",
+                        config=dict(
+                            providers=dict(
+                                orbit=dict(
+                                    api="openai-completions",
+                                    baseURL=url + "/v1",
+                                    apiKeyEnv="TEST_KEY",
+                                    models=[
+                                        dict(
+                                            id="fixture",
+                                            name="Orbit",
+                                            contextWindow=32000,
+                                            maxTokens=4096,
+                                        )
+                                    ],
+                                )
+                            )
+                        ),
+                    ),
+                    dict(id="acp", config=dict(provider="orbit", model="fixture")),
+                ]
+            )
+        )
+        install = pathlib.Path(location) / "Orbit Beta.app"
         subprocess.run(
-            ["ditto", root / ".build/orbit-alpha/Orbit Alpha.app", install], check=True
+            ["ditto", root / ".build/orbit-beta/Orbit Beta.app", install], check=True
         )
         result = subprocess.run(
             [install / "Contents/MacOS/Orbit", "--alpha-check"],

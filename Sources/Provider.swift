@@ -8,7 +8,16 @@ struct Provider: Codable, Equatable {
   var model: String
   var agent: String?
   var hasKey = false
-  var title: String { name + " · " + model }
+  // Optional for compatibility with Alpha's endpoint-based profiles.
+  var managedByAssistant: Bool?
+  var native: Bool { managedByAssistant == true }
+  var title: String { native ? name + " · 默认模型" : name + " · " + model }
+  var destination: String { native ? name + " 使用自己的登录状态、模型和服务，可能联网并保留记录。" : base }
+  static func assistant(_ name: String) -> Provider {
+    var p = Provider(name: name, base: "", model: "", agent: name)
+    p.managedByAssistant = true
+    return p
+  }
   var local: Bool { URL(string: base)?.host == "127.0.0.1" }
   static var saved: [Provider] {
     get {
@@ -142,6 +151,12 @@ enum TextInference {
   static func ask(
     _ provider: Provider, _ prompt: String, chunk: @escaping @Sendable (String) -> Void
   ) async throws -> String {
+    if provider.native {
+      guard let agent = provider.agent, ["Codex", "DeepSeek Harness"].contains(agent) else {
+        throw ConnectError("此助手尚不支持隔离问答。")
+      }
+      return try await AgentSession().answer(agent, provider, prompt)
+    }
     if let agent = provider.agent {
       return try await AgentSession().answer(agent, provider, prompt)
     }
@@ -151,6 +166,9 @@ enum TextInference {
 
 extension OrbitSettings {
   func activate(_ profile: Provider) {
+    cancelCheck()
+    expandChoices = false
+    verified = nil
     w.preferences.set(profile.id, forKey: "OrbitDefaultService")
     w.preferences.set(profile.model, forKey: "OrbitModel")
     w.questions.switchProvider(profile)
@@ -241,11 +259,7 @@ extension OrbitSettings {
         items.removeAll { $0.id == profile.id }
         items.append(profile)
         Provider.saved = items
-        w.preferences.set(true, forKey: "OrbitEnabled")
-        w.paused = false
-        if Preferences.external { w.sharing.start() }
-        message = "已保存。请用合成样例测试问答。"
-        activate(profile)
+        use(profile)
       } catch {
         message = error.localizedDescription
         render()
