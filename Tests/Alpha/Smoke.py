@@ -19,23 +19,53 @@ class Echo(BaseHTTPRequestHandler):
             or self.path.startswith("/v1/messages")
             or body.get("model") in ["fixture", "default-model"]
         ):
-            assert not body.get("tools") and "OrbitDemo" not in str(body)
+            assert "OrbitDemo" not in str(body)
+            offered = body.get("tools") or []
+            for part in body.get("input", []):
+                if isinstance(part, dict) and part.get("type") == "additional_tools":
+                    assert not part.get("tools")
+            web = (
+                "原生搜索样本" in str(body)
+                or "拒绝意外工具样本" in str(body)
+                or ("工具联测" in str(body) and "本轮查询已结束" not in str(body))
+            )
+            if web:
+                ids = [t.get("function", t).get("name", t.get("type")) for t in offered]
+                print("OFFERED", body.get("model"), ids, flush=True)
+                if self.path.endswith("/responses"):
+                    assert sorted(ids) == ["message_user", "web_search"]
+                    assert next(t for t in offered if t["type"] == "web_search")[
+                        "external_web_access"
+                    ]
+                    assert [f["name"] for t in offered for f in t.get("tools", [])] == [
+                        "request_user_input"
+                    ]
+                else:
+                    assert ids == (
+                        ["web_search"] if body["model"] == "fixture" else ["WebSearch"]
+                    )
+            else:
+                assert not offered
             answer = "ok"
             if "工具联测" in str(body):
                 if "本轮查询已结束" in str(body):
-                    assert "fixtureWebHit" in str(body) and "当前扫描总字节" in str(
-                        body
-                    )
-                    answer = "已收到两项结果"
+                    assert "当前扫描总字节" in str(body)
+                    answer = "已收到扫描结果"
                 else:
-                    answer = 'ORBIT_QUERY {"scan":"largest","web":"Xcode DerivedData"}'
+                    answer = 'ORBIT_QUERY {"scan":"largest"}'
             if "禁用测试" in str(body):
                 answer = 'ORBIT_QUERY {"web":"Xcode DerivedData"}'
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             if self.path.endswith("/responses"):
-                if "模型切换样本" in str(body):
+                if web or "工具联测" in str(body):
+                    assert body["model"] == (
+                        "gpt-6.3-astra"
+                        if "原生搜索样本 Astra" in str(body)
+                        else "gpt-6.2-sol"
+                    )
+                elif "模型切换样本" in str(body):
                     assert body["model"] == "gpt-6.2-astra"
                     assert body["reasoning"]["effort"] == "high"
                 else:
@@ -66,6 +96,47 @@ class Echo(BaseHTTPRequestHandler):
                         response=dict(id="r1", status="completed", output=[item]),
                     ),
                 ]
+                if "拒绝意外工具样本" in str(
+                    body
+                ) and "function_call_output" not in str(body):
+                    # A search-enabled session must not accept a different local capability.
+                    item2 = dict(
+                        type="function_call",
+                        id="fc_12",
+                        name="request_user_input",
+                        namespace="message_user",
+                        call_id="call_12",
+                        arguments=json.dumps(
+                            dict(
+                                questions=[
+                                    dict(
+                                        header="Test",
+                                        id="test",
+                                        question="Test?",
+                                        options=[
+                                            dict(label="A", description="A"),
+                                            dict(label="B", description="B"),
+                                        ],
+                                    )
+                                ]
+                            )
+                        ),
+                    )
+                    events[1] = dict(
+                        type="response.output_item.done", item=item2, output_index=0
+                    )
+                if "原生搜索样本" in str(body):
+                    event = dict(
+                        type="web_search_call",
+                        id="ws_123",
+                        status="completed",
+                        action=dict(type="search", query="Apple Xcode"),
+                    )
+                    events[1:1] = [
+                        dict(
+                            type="response.output_item.done", item=event, output_index=0
+                        )
+                    ]
                 if first:
                     events[1:1] = [
                         dict(

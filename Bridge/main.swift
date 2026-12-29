@@ -63,7 +63,7 @@ func serve() {
       reply([
         "protocolVersion": supported.contains(requested) ? requested : supported.last!,
         "capabilities": ["tools": ["listChanged": false]],
-        "serverInfo": ["name": "orbit", "version": "2.0.0-beta.6"],
+        "serverInfo": ["name": "orbit", "version": "2.0.0-beta.7"],
       ])
     } else if method == "ping" {
       reply([:])
@@ -100,7 +100,7 @@ let argv = Array(CommandLine.arguments.dropFirst()).filter { $0 != "--json" }
 if argv == ["mcp", "serve"] {
   serve()
 } else if argv == ["--version"] {
-  print("Orbit 2.0.0-beta.6")
+  print("Orbit 2.0.0-beta.7")
 } else if argv == ["--help"] || argv.isEmpty {
   print(
     "orbit status | summary | children [1-200] | mcp serve | --version\nUse --json for machine-readable output. Approve queries in Orbit."

@@ -2,6 +2,7 @@ import AppKit
 
 // Choices belong to this Orbit panel. The assistant's settings file is never edited.
 @MainActor final class CodexControls: NSObject {
+  var changed:(()->Void)?
   let model = NSButton()
   let effort = NSButton()
   private(set) var catalog: CodexCatalog?
@@ -21,6 +22,10 @@ import AppKit
   }
   override init() {
     super.init()
+    // A launch-only choice; never write to the assistant's or the user's preferences.
+    if let initial=UserDefaults.standard.volatileDomain(forName:UserDefaults.argumentDomain)["OrbitInitialCodexModel"] as? String,NativeSearch.models.contains(initial){
+      choice=CodexSelection(model:initial)
+    }
     for (control, title, action) in [
       (model, "切换模型", #selector(openModels)), (effort, "思考强度", #selector(openEfforts)),
     ] {
@@ -63,6 +68,7 @@ import AppKit
       self.failed = data == nil
       self.loading = nil
       self.refresh()
+      self.changed?()
     }
   }
   private func refresh() {
@@ -84,7 +90,7 @@ import AppKit
     guard !busy, id == nil || catalog?.models.contains(where: { $0.id == id }) == true else {
       return
     }
-    if choice.model != id { choice = CodexSelection(model: id) }
+    if choice.model != id { choice = CodexSelection(model: id);changed?() }
     refresh()
   }
   func chooseEffort(_ value: String?) {

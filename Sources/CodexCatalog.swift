@@ -19,6 +19,7 @@ struct CodexCatalog: Sendable {
     let standard: String?
   }
   let models: [Model]
+  let nativeProvider:Bool
   let configured: String?
   let effort: String?
   func current(_ selection: CodexSelection) -> Model? {
@@ -28,6 +29,10 @@ struct CodexCatalog: Sendable {
     typealias Obj = Wire.Object
     let config =
       (try call(2, "config/read", ["includeLayers": false])["result"] as? Obj)?["config"] as? Obj
+    var nativeProvider = config != nil && (config?["model_provider"] as? String ?? "openai") == "openai" && config?["openai_base_url"] as? String == nil
+    #if ORBIT_TEST
+    if CommandLine.arguments.contains("--alpha-check") && config?["model_provider"] as? String=="stub" {nativeProvider=true}
+    #endif
     var result = [Model]()
     var cursor: String?
     var defaultID: String?
@@ -55,7 +60,7 @@ struct CodexCatalog: Sendable {
     }
     guard !result.isEmpty else { throw ConnectError("Codex 未返回可选模型。") }
     return Self(
-      models: result, configured: config?["model"] as? String ?? defaultID,
+      models: result,nativeProvider:nativeProvider, configured: config?["model"] as? String ?? defaultID,
       effort: config?["model_reasoning_effort"] as? String)
   }
 }

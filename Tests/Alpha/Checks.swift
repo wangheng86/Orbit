@@ -237,7 +237,7 @@ import AppKit
         }
         await wait(0.2)
         w.preferences.set(true, forKey: "OrbitChatConsent")
-        w.preferences.set(true, forKey: "OrbitToolConsent")
+        w.preferences.set(true, forKey: "OrbitNativeToolConsent")
         w.questions.start(native, "hello", "这是什么文件？")
         for _ in 0..<250 where w.questions.task != nil { await wait(0.04) }
         check(w.questions.history.contains("ok"), "native docked reply")
@@ -271,12 +271,32 @@ import AppKit
         check(found.contains("child") && !found.contains("上级目录"), "named scan")
         w.preferences.set(false, forKey: "OrbitChatNames")
         w.preferences.set(true, forKey: ChatTools.webKey)
-        for invalid in [
-          "/Users/me", "a@example.com", "https://example.org", "127.0.0.1", "a\nb", "ghp_key",
-          "sk-key",
-        ] {
-          check(!ChatTools.validQuery(invalid), "blocked search term")
+        check(!w.questions.tools.web, "unsupported model must be text only")
+        check(!NativeSearch.supports(nil, model: "gpt-6.2-sol"), "no ambient tool grant")
+        check(!NativeSearch.supports(native, model: "gpt-6.2-astra"), "unknown model denied")
+        for _ in 0..<300 where w.questions.codex.catalog == nil { await wait(0.03) }
+        w.questions.codex.chooseModel("gpt-6.2-sol")
+        check(w.questions.tools.web, "Sol search support")
+        let sol = AgentSession(
+          selection: CodexSelection(model: "gpt-6.2-sol", effort: "medium"), search: true)
+        let result = try await TextInference.ask(native, "原生搜索样本", session: sol) { _ in }
+        check(result == "ok" && sol.requestedSearch, "hosted search event")
+        print("PASS Sol hosted search")
+        let astra = AgentSession(
+          selection: CodexSelection(model: "gpt-6.3-astra", effort: "medium"), search: true)
+        let astraResult = try await TextInference.ask(native, "原生搜索样本 Astra", session: astra) { _ in
         }
+        check(astraResult == "ok" && astra.requestedSearch, "Astra hosted search")
+        let forbidden = AgentSession(selection: CodexSelection(model: "gpt-6.2-sol"), search: true)
+        do {
+          _ = try await TextInference.ask(native, "拒绝意外工具样本", session: forbidden) { _ in }
+          check(false, "unexpected tool request accepted")
+        } catch {
+          check(
+            !forbidden.requestedSearch && (error as? ConnectError)?.message.contains("已拦截") == true,
+            "unexpected event")
+        }
+        print("PASS unexpected approval request denied")
         w.settings.show(5)
         await wait(0.2)
         shot(w.settings.window, "permissions")
@@ -286,11 +306,19 @@ import AppKit
             ? [] : ["WorkBuddy Code"]) + ["Codex"]
         {
           w.questions.clear()
+          let assistant = service == "Codex" ? native : .assistant(service)
+          w.settings.use(assistant)
+          check(w.questions.profile?.agent == service, "provider switched")
+          if service == "Codex" {
+            for _ in 0..<300 where w.questions.codex.catalog == nil { await wait(0.03) }
+            w.questions.codex.chooseModel("gpt-6.2-sol")
+          }
+          check(w.questions.tools.web, "search eligible " + service)
           let prompt = w.questions.message("工具联测")
-          w.questions.start(.assistant(service), prompt, "工具联测")
+          w.questions.start(assistant, prompt, "工具联测")
           for _ in 0..<400 where w.questions.task != nil { await wait(0.04) }
           check(
-            w.questions.history.contains("已收到两项结果")
+            w.questions.history.contains("已收到扫描结果")
               && !w.questions.answer.string.contains("ORBIT_QUERY")
               && w.questions.answer.string.contains("已查询扫描"),
             "tool loop " + service + " " + w.questions.answer.string)
@@ -305,6 +333,7 @@ import AppKit
             && w.questions.history.isEmpty, "web permission revocation")
         w.questions.changeTool(ChatTools.scanKey)
         check(!w.questions.tools.available, "scan revocation")
+        w.questions.codex.chooseModel(nil)
         print("PASS stop and revoke permissions")
         for q in ["首轮样本", "追问样本"] {
           w.questions.input.stringValue = q
@@ -482,7 +511,7 @@ import AppKit
       print("settings sheet closed")
       w.settings.window.orderOut(nil)
       w.preferences.set(true, forKey: "OrbitChatConsent")
-      w.preferences.set(true, forKey: "OrbitToolConsent")
+      w.preferences.set(true, forKey: "OrbitNativeToolConsent")
       print("opening ask")
       w.ask(item)
       await wait(0.2)
