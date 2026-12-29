@@ -330,11 +330,27 @@ struct Evidence {
     window?.makeKeyAndOrderFront(nil)
     window?.makeFirstResponder(input)
   }
+  private var aggregate = false
+  // Follow committed chart selections without stealing keyboard focus or sending anything.
+  func follow(_ node: Node) {
+    guard w.map.divider?.chat === self, w.map.root.contains(node),
+      target !== node || aggregate || scan != w.scanID
+    else { return }
+    let draft = task == nil ? input.stringValue : ""
+    bind(node, total: node.size, count: 1)
+    input.stringValue = draft
+    status.stringValue = "已切换项目 · 不附带之前的对话"
+  }
   func present(_ node: Node, total: Int, count: Int) {
-    if target !== node || count > 1 || sample || scan != w.scanID {
+    bind(node, total: total, count: count)
+    reveal()
+  }
+  private func bind(_ node: Node, total: Int, count: Int) {
+    if target !== node || aggregate || count > 1 || sample || scan != w.scanID {
       reset()
       input.stringValue = ""
     }
+    aggregate = count > 1
     target = node
     scan = w.scanID
     sample = false
@@ -342,7 +358,6 @@ struct Evidence {
       node, count: count, total: total, url: w.map.diskURL(node), filtered: w.map.recentScope != nil
     )
     update()
-    reveal()
   }
   func update() {
     let services = Provider.saved

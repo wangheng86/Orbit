@@ -267,6 +267,56 @@ import AppKit
         !map.panel.isHidden && map.panel.scroll.contentView.bounds.minY == oldY, "return to ranking"
       )
       print("PASS guided setup, verification, preserved draft, accessibility labels, return")
+      w.ask(item)
+      map.finishIntro()
+      let subfolder = map.root.children.first { $0.name == "subfolder" }!
+      func chartEvent(_ type: NSEvent.EventType, _ point: P) -> NSEvent {
+        NSEvent.mouseEvent(
+          with: type, location: map.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+          windowNumber: map.window!.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: 1)!
+      }
+      func sectorCenter(_ node: Node) -> P {
+        let sector = map.sectors.first { $0.node === node }!
+        let a = (sector.start + sector.end) * Double.pi
+        let r = map.hole + map.step * (Double(sector.level) + 0.5)
+        return P(x: map.center.x + r * sin(a), y: map.center.y - r * cos(a))
+      }
+      func clickChart(_ point: P) {
+        map.mouseDown(with: chartEvent(.leftMouseDown, point))
+        map.mouseUp(with: chartEvent(.leftMouseUp, point))
+      }
+      w.questions.remember("旧问题", "旧回答", includingPrevious: false)
+      w.questions.name.state = .on
+      w.questions.input.stringValue = "未发送的草稿"
+      map.mouseMoved(with: chartEvent(.mouseMoved, sectorCenter(subfolder)))
+      check(w.questions.target === item && !w.questions.history.isEmpty, "hover preserves chat")
+      clickChart(sectorCenter(subfolder))
+      check(
+        w.questions.target === subfolder && w.questions.evidence?.title == "subfolder"
+          && w.questions.name.state == .off && w.questions.history.isEmpty
+          && w.questions.input.stringValue == "未发送的草稿", "directory follows")
+      await wait(0.48)
+      let child = subfolder.children.first!
+      clickChart(sectorCenter(child))
+      check(
+        w.questions.target === child && w.questions.evidence?.optionalName == "child",
+        "leaf follows")
+      w.questions.remember("重复点选", "保留", includingPrevious: false)
+      clickChart(sectorCenter(child))
+      check(!w.questions.history.isEmpty, "same leaf keeps history")
+      let oldRun = w.questions.runID
+      clickChart(map.center)
+      check(
+        w.questions.target === map.root && w.questions.history.isEmpty
+          && w.questions.runID != oldRun, "up follows")
+      map.navigate(.back)
+      check(w.questions.target === subfolder, "back follows")
+      map.navigate(.forward)
+      check(w.questions.target === map.root, "forward follows")
+      await wait(0.45)
+      w.questions.close()
+      print("PASS chart hover, directory, leaf, repeat, up and history follow")
       let model = ProcessInfo.processInfo.environment["ORBIT_TEST_MODEL"] ?? "sample"
       let url = ProcessInfo.processInfo.environment["ORBIT_TEST_URL"] ?? "http://127.0.0.1:1234/v1"
       let provider = Provider(name: "测试服务", base: url, model: model)

@@ -621,6 +621,7 @@ final class MapView:NSView, NSToolbarDelegate {
         back.isEnabled = current.parent != nil
         updateBreadcrumbs()
         panel.show(fileMode ? fileOffset : levelOffset)
+        divider?.chat?.follow(current)
     }
     private var layoutRadius = 0.0
     private func rebuildChart() {
@@ -858,10 +859,13 @@ final class MapView:NSView, NSToolbarDelegate {
     override func mouseUp(with e:NSEvent) {
         let p = point(e)
         defer {press = nil; needsDisplay = true}
-        if hypot(p.x-center.x,p.y-center.y)<hole {up()}
+        if hypot(p.x-center.x,p.y-center.y)<hole {
+            up()
+            divider?.chat?.follow(current)
+        }
         else if let n = press {
             if n.groupStart != nil || n.folder {go(n)}
-            else {hover = n}
+            else {hover = n; divider?.chat?.follow(n)}
         } else {clearFocus()}
     }
     override func keyDown(with e:NSEvent) {

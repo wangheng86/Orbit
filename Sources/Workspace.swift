@@ -177,6 +177,10 @@ struct Assistant: Equatable {
       settings.show(3)
       return
     }
+    if node == nil, let chat = map.divider?.chat {
+      chat.reveal()
+      return
+    }
     let targets: [Node]
     if let node {
       targets = [node]
@@ -188,7 +192,7 @@ struct Assistant: Equatable {
       targets = map.panel.tally.rows.prefix(2).compactMap(map.rankedNode)
     } else {
       targets = [
-        map.rankedNode(map.panel.rows.selectedRow) ?? map.inspector.item ?? map.realDirectory
+        map.rankedNode(map.panel.rows.selectedRow) ?? map.inspector.item ?? map.current
       ]
     }
     guard let first = targets.first, map.root.contains(first) else { return }
