@@ -14,57 +14,68 @@ extension OrbitSettings {
       receipt.flatMap { try? JSONSerialization.jsonObject(with: $0) as? Wire.Object }.flatMap {
         $0["transport"] as? Wire.Object
       }?["command"] as? String
-    for name in ["Codex", "DeepSeek Harness", "WorkBuddy Code"] {
-      guard let m = w.matches.first(where: { $0.product.name == name }) else { continue }
+    for name in ["Codex", "DeepSeek Harness", "WorkBuddy", "WorkBuddy Code"] {
+      let desktop = name == "WorkBuddy"
+      let serviceName = desktop ? "WorkBuddy Code" : name
+      guard let m = w.matches.first(where: { $0.product.name == serviceName }) else { continue }
+      if desktop && m.applications.isEmpty && d.string(forKey: "OrbitRegistration.WorkBuddy") == nil
+      {
+        continue
+      }
       let codex = name == "Codex"
-      let manual = name == "WorkBuddy Code"
-      let selected = ready && service?.native == true && service?.agent == name
+      let buddy = name == "WorkBuddy Code"
+      let key = "OrbitRegistration." + name
+      let path = codex ? registered : d.string(forKey: key)
+      let available = codex || buddy ? !m.commands.isEmpty : !m.applications.isEmpty
+      let selected = ready && service?.native == true && service?.agent == serviceName
       let ask = p.button(
-        manual
-          ? "暂不支持问答"
-          : selected
-            ? (verified == service ? "问答已验证" : "问答已选用") : m.commands.isEmpty ? "安装指引" : "连接问答"
+        selected
+          ? (verified == service ? "问答已验证" : "问答已选用") : m.commands.isEmpty ? "安装指引" : "连接问答"
       ) { [unowned self] in
         if m.commands.isEmpty {
           NSWorkspace.shared.open(URL(string: m.product.link)!)
           return
         }
-        use(Provider.saved.first { $0.native && $0.agent == name } ?? .assistant(name))
+        use(
+          Provider.saved.first { $0.native && $0.agent == serviceName } ?? .assistant(serviceName))
       }
-      ask.isEnabled = !manual && !selected
-      let saved = registered == i.registration.binary.path
+      ask.isEnabled = !selected
+      let saved = path == i.registration.binary.path
       let remove = saved && live
       let access = p.button(
-        !codex
-          ? "复制接入配置"
-          : i.busy ? "正在检查…" : remove ? "移除接入" : registered != nil && !saved ? "修复接入" : "开启访问"
+        i.busy ? "正在检查…" : remove ? "移除接入" : path != nil && !saved ? "修复接入" : "开启访问"
       ) { [unowned self] in
         if !codex {
-          enableAccess()
-          if w.sharing.running {
-            i.copyConfig()
-            i.message = "已复制，请粘贴到 " + name + " 的 MCP 设置并重载。"
-          }
+          do {
+            if name == "DeepSeek Harness" && !remove {
+              guard let app = m.applications.first,
+                Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+                  as? String == "0.2.1-rc.5"
+              else { throw ConnectError("请使用已验证的 DeepSeek Harness 0.2.1-rc.5。") }
+            }
+            try i.registration.configureClient(name, previous: path, remove: remove)
+            d.set(remove ? nil : i.registration.binary.path, forKey: key)
+            if remove { w.sharing.revokeAll() } else { enableAccess() }
+            i.message = (remove ? "已移除接入，请重启 " : "已登记，请重启 ") + name + "。"
+          } catch { i.message = error.localizedDescription }
           render()
           return
         }
         guard let exe = m.commands.first else { return }
         i.run(exe.resolvingSymlinksInPath(), action: remove ? "remove" : "add", quick: true)
       }
-      access.isEnabled = !i.busy && (!codex || !m.commands.isEmpty)
-      access.toolTip =
-        codex
-        ? (remove ? "移除 Orbit 注册，并撤销所有当前授权" : "启用本机访问请求，注册并核对 Codex MCP 配置")
-        : "启用本机访问请求并复制通用 MCP 配置，需手动粘贴"
+      access.isEnabled = !i.busy && (available || (!codex && remove))
+      access.toolTip = remove ? "移除 Orbit 注册，并撤销所有当前授权" : "启用本机请求并登记 " + name + " MCP 服务"
       for b in [ask, access] {
         b.setAccessibilityLabel(name + " " + b.title)
         b.widthAnchor.constraint(equalToConstant: 118).isActive = true
       }
-      p.row(manual ? "WorkBuddy" : name, ask, access)
-      let state = !m.found ? "未检测到" : m.commands.isEmpty ? "未找到命令行组件" : "已检测到"
+      if desktop { p.row("WorkBuddy 桌面版", access) } else { p.row(name, ask, access) }
+      let state =
+        desktop ? "问答使用下方 Code CLI" : !m.found ? "未检测到" : m.commands.isEmpty ? "未找到命令行组件" : "已检测到"
       p.note(
-        state + (selected ? "  ·  使用助手默认模型" : "")
-          + (codex ? (saved ? (live ? "  ·  已登记" : "  ·  已登记，访问暂停") : "  ·  未接入") : "  ·  手动接入 MCP")
+        state + (selected && !desktop ? "  ·  使用助手默认模型" : "")
+          + (saved ? (live ? "  ·  已登记" : "  ·  已登记，访问暂停") : "  ·  未接入")
       )
     }
     if w.matches.isEmpty { p.note("正在查找本机助手…") }
@@ -166,7 +177,7 @@ extension OrbitSettings {
     let a = NSAlert()
     a.messageText = "更多连接方式"
     a.informativeText =
-      "WorkBuddy 可通过 MCP 请求访问 Orbit，应用内问答尚未验证。Claude Code 当前使用受限客户端，需另配推理服务。直连 LM Studio 或其他兼容服务时才需指定模型。"
+      "WorkBuddy 需安装并登录 WorkBuddy Code CLI 2.192.0。Claude Code 当前使用受限客户端，需另配推理服务。直连 LM Studio 或其他兼容服务时才需指定模型。"
     a.addButton(withTitle: "取消")
     a.addButton(withTitle: "直连模型服务…")
 

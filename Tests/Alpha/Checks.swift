@@ -47,7 +47,10 @@ import AppKit
       print("PASS fresh defaults and 1.0 migration")
       if ProcessInfo.processInfo.environment["ORBIT_NATIVE_FIXTURE"] != nil {
         var failed = 0
-        for name in ["Codex", "DeepSeek Harness"] {
+        for name in ["Codex", "DeepSeek Harness"]
+          + (ProcessInfo.processInfo.environment["ORBIT_TEST_BUDDY"] == nil
+            ? [] : ["WorkBuddy Code"])
+        {
           do {
             let reply = try await TextInference.ask(.assistant(name), "hello") { _ in }
             check(reply == "ok", "assistant response")
@@ -76,6 +79,37 @@ import AppKit
       for _ in 0..<150 where map.scanning { await wait(0.03) }
       check(map.source == base && map.root.children.count == 12, "scan")
       let reg = Registration(binary: w.installer.registration.binary, home: base, environment: [:])
+      for agent in ["DeepSeek Harness", "WorkBuddy", "WorkBuddy Code"] {
+        let dsh = agent == "DeepSeek Harness"
+        let url = base.appendingPathComponent(
+          dsh
+            ? ".dsh/profiles/desktop/cordis.patch.yml"
+            : agent == "WorkBuddy" ? ".workbuddy/mcp.json" : ".codebuddy/.mcp.json")
+        try FileManager.default.createDirectory(
+          at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let prior =
+          dsh ? "# custom\n- id: other\n" : #"{"mcpServers":{"other":{"command":"existing"}}}"#
+        try Data(prior.utf8).write(to: url)
+        try reg.configureClient(agent, previous: nil, remove: false)
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        check(saved.contains(reg.binary.path) && saved.contains("other"), "registered")
+        do {
+          try reg.configureClient(agent, previous: nil, remove: false)
+          check(false, "unowned")
+        } catch {}
+        try reg.configureClient(agent, previous: reg.binary.path, remove: false)
+        try reg.configureClient(agent, previous: reg.binary.path, remove: true)
+        let after = try String(contentsOf: url, encoding: .utf8)
+        check(!after.contains(reg.binary.path) && after.contains("other"), "client remove")
+        if dsh {
+          try Data("# initial\n[]\n".utf8).write(to: url)
+          try reg.configureClient(agent, previous: nil, remove: false)
+          let configured = try String(contentsOf: url, encoding: .utf8)
+          check(configured.hasPrefix("# initial") && !configured.contains("[]"), "empty YAML array")
+          try reg.configureClient(agent, previous: reg.binary.path, remove: true)
+        }
+      }
+      print("PASS DSH and WorkBuddy register, conflict and remove")
       try reg.linkCLI(remove: false, previous: nil)
       check(reg.linkTarget() == reg.binary.path, "install")
       try reg.linkCLI(remove: true, previous: reg.binary.path)
@@ -197,7 +231,36 @@ import AppKit
         w.questions.start(native, "hello", "这是什么文件？")
         for _ in 0..<250 where w.questions.task != nil { await wait(0.04) }
         check(w.questions.history.contains("ok"), "native docked reply")
+        check(w.questions.answer.string.contains("Codex · gpt-5"), "resolved model on transcript")
         shot(map.window!, "chat")
+        w.questions.clear()
+        for q in ["首轮样本", "追问样本"] {
+          w.questions.input.stringValue = q
+          w.questions.submit()
+          check(map.window?.attachedSheet == nil, "direct message")
+          for _ in 0..<350 where w.questions.task != nil { await wait(0.04) }
+          check(w.questions.history.contains(q), "followup")
+        }
+        w.questions.remember("长问题", String(repeating: "长", count: 25000), includingPrevious: true)
+        check(
+          w.questions.history.contains("长问题") && w.questions.history.count <= 20000,
+          "bounded context")
+        w.questions.remember("新起点", "新回复", includingPrevious: false)
+        check(!w.questions.history.contains("长问题"), "no context resurrection")
+        let table = ChatMarkdown.render("| 名称 | 风险 |\n| --- | --- |\n| 缓存 | 未知 |")
+        check(table.string.contains("风险 未知") && !table.string.contains("|"), "table")
+        let md = ChatMarkdown.render("## 归属\n- **依据** 和 `code`\n```swift\n**literal**\n```")
+        check(
+          md.string.contains("•  依据 和 code") && md.string.contains("**literal**")
+            && !md.string.contains("##"), "markdown")
+        w.questions.input.stringValue = "请说明依据"
+        w.questions.submit()
+        for _ in 0..<350 where w.questions.task != nil { await wait(0.04) }
+        check(
+          w.questions.answer.string.contains("•  根据")
+            && !w.questions.answer.string.contains("**根据"), "display markdown")
+        shot(map.window!, "render")
+        print("PASS direct send, followup and Markdown")
       }
       w.questions.close()
       check(
@@ -225,7 +288,7 @@ import AppKit
       check(w.questions.window === map.window && map.panel.isHidden, "docked")
       shot(map.window!, "ask")
       w.questions.input.stringValue = "文件是什么？"
-      w.questions.submit()
+      w.questions.inspectMessage()
       await wait(0.3)
       check(map.window?.attachedSheet != nil, "preview sheet")
       w.questions.stop()
@@ -423,7 +486,7 @@ import AppKit
       w.sharing.revoke(owner)
       check(w.suggestions.items.isEmpty, "revoke")
       w.questions.present(node, total: node.size, count: 1)
-      w.questions.history = "测试回答"
+      w.questions.remember("问题", "测试回答", includingPrevious: false)
       w.questions.addSuggestion()
       w.questions.close()
       check(w.suggestions.items.count == 1, "local question")

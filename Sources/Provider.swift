@@ -149,16 +149,19 @@ enum TextInference {
     return text
   }
   static func ask(
-    _ provider: Provider, _ prompt: String, chunk: @escaping @Sendable (String) -> Void
+    _ provider: Provider, _ prompt: String, session: AgentSession = AgentSession(),
+    chunk: @escaping @Sendable (String) -> Void
   ) async throws -> String {
     if provider.native {
-      guard let agent = provider.agent, ["Codex", "DeepSeek Harness"].contains(agent) else {
+      guard let agent = provider.agent,
+        ["Codex", "DeepSeek Harness", "WorkBuddy Code"].contains(agent)
+      else {
         throw ConnectError("此助手尚不支持隔离问答。")
       }
-      return try await AgentSession().answer(agent, provider, prompt)
+      return try await session.answer(agent, provider, prompt)
     }
     if let agent = provider.agent {
-      return try await AgentSession().answer(agent, provider, prompt)
+      return try await session.answer(agent, provider, prompt)
     }
     return try await generate(provider, prompt: prompt, chunk: chunk)
   }

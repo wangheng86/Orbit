@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -5,6 +6,8 @@ import Security
 // Only explicitly configured endpoint profiles use the single-use relay.
 final class AgentSession: @unchecked Sendable {
   typealias Obj = Wire.Object
+  // Read by the caller only after answer() completes.
+  private(set) var resolvedModel: String?
   private let lock = NSLock()
   private var child: Process?
   private var inference: Task<String, Error>?
@@ -84,6 +87,61 @@ final class AgentSession: @unchecked Sendable {
       SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement) == 0
     else { throw ConnectError("助手签名未通过检查。") }
   }
+  private func workBuddy(_ exe: URL, _ dir: URL, _ home: String, _ environment: [String: String])
+    throws -> Process
+  {
+    let fm = FileManager.default
+    let package = exe.deletingLastPathComponent().deletingLastPathComponent()
+    let nodePaths = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+    guard
+      let node = nodePaths.first(where: { fm.isExecutableFile(atPath: $0) }).map({
+        URL(fileURLWithPath: $0).resolvingSymlinksInPath()
+      }), exe == package.appendingPathComponent("bin/codebuddy")
+    else { throw ConnectError("请安装 Node.js 和 WorkBuddy Code CLI 2.192.0。") }
+    let expected = [
+      "bin/codebuddy": "ea76849c89330ebeecd598d049e1792ae4f7498ffec1a822814c349cf290caff",
+      "dist/codebuddy.js": "7b429e7c7425ce868df51c2b3b88696afd426881ec9d6e74e68fef9b17f63ef8",
+      "dist/codebuddy-headless.js":
+        "a5b1ee4691c50197f34b4d961454209879b62e2ab66f967a931f86f73d65f595",
+    ]
+    for (file, hash) in expected {
+      let url = package.appendingPathComponent(file)
+      guard url.resolvingSymlinksInPath() == url,
+        let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+        SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == hash
+      else { throw ConnectError("当前仅支持已验证的 WorkBuddy Code CLI 2.192.0。") }
+    }
+    var env = environment
+    env["HOME"] = dir.path
+    env["CODEBUDDY_DISABLE_TELEMETRY"] = "1"
+    env["CODEBUDDY_DISABLE_PLUGIN_INSTALLS"] = "1"
+    env["CODEBUDDY_DISABLE_EXTENDED_PLUGIN_HOOKS"] = "1"
+    // Only the CLI reads its login. User settings, plugins and project memory stay outside the temporary home.
+    let auth = "Library/Application Support/CodeBuddyExtension/Data/Public/auth"
+    let origin = URL(fileURLWithPath: home).appendingPathComponent(auth)
+    if fm.fileExists(atPath: origin.path) {
+      let link = dir.appendingPathComponent(auth)
+      try fm.createDirectory(
+        at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try fm.createSymbolicLink(at: link, withDestinationURL: origin)
+    }
+    #if ORBIT_TEST
+      if CommandLine.arguments.contains("--alpha-check") {
+        guard let base = ProcessInfo.processInfo.environment["ORBIT_TEST_URL"],
+          base.hasPrefix("http://127.0.0.1:")
+        else { throw invalid }
+        env["CODEBUDDY_API_KEY"] = "fixture"
+        env["CODEBUDDY_BASE_URL"] = base
+      }
+    #endif
+    return try run(
+      [
+        node.path, exe.path, "-p", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
+        "--mcp-config", "{\"mcpServers\":{}}", "--no-session-persistence", "--output-format",
+        "json", "--max-turns", "1",
+      ], env: env, dir: dir, port: 0, allowed: node)
+  }
+
   private func command(_ agent: String, _ dir: URL, _ port: UInt16) throws -> Process {
     let base = "http://127.0.0.1:\(port)"
     var env = [
@@ -105,6 +163,7 @@ final class AgentSession: @unchecked Sendable {
       }
     #endif
     if native { env["HOME"] = home }
+    if agent == "WorkBuddy Code" && native { return try workBuddy(exe, dir, home, env) }
     if agent == "Codex" && native {
       try Self.checked(
         exe, rule: "identifier \"codex\" and certificate leaf[subject.OU] = \"2DC432GLL2\"")
@@ -331,15 +390,26 @@ final class AgentSession: @unchecked Sendable {
       }
     }
   }
-  private func talk(_ process: Process, _ claude: Bool, _ dir: URL, _ prompt: String) throws
+  private func talk(
+    _ process: Process, _ claude: Bool, _ dir: URL, _ prompt: String, buddy: Bool = false
+  ) throws
     -> String
   {
     let input = (process.standardInput as! Pipe).fileHandleForWriting
     let output = (process.standardOutput as! Pipe).fileHandleForReading
-    if claude {
+    if claude || buddy {
       try input.write(contentsOf: Data(prompt.utf8))
       try input.close()
       let data = output.readDataToEndOfFile()
+      if buddy {
+        guard data.count < 4_194_304,
+          let events = try? JSONSerialization.jsonObject(with: data) as? [Obj],
+          let result = events.last, result["type"] as? String == "result",
+          result["subtype"] as? String == "success", result["is_error"] as? Bool == false,
+          let value = result["result"] as? String
+        else { throw ConnectError("WorkBuddy Code 未返回回答，请在 CLI 中登录后重试。") }
+        return value
+      }
       if data.isEmpty { throw ConnectError("Claude Code 未返回可用数据。") }
       guard let obj = try JSONSerialization.jsonObject(with: data) as? Obj,
         obj["is_error"] as? Bool != true, let text = obj["result"] as? String
@@ -408,7 +478,8 @@ final class AgentSession: @unchecked Sendable {
       do {
         let value =
           try agent == "Codex"
-          ? codex(process, prompt) : talk(process, agent == "Claude Code", dir, prompt)
+          ? codex(process, prompt)
+          : talk(process, agent == "Claude Code", dir, prompt, buddy: agent == "WorkBuddy Code")
         guard !value.isEmpty, value.utf8.count <= 65536 else { throw invalid }
         return value
       } catch {
@@ -566,6 +637,11 @@ extension AgentSession {
       let sandbox = start["sandbox"] as? Obj, sandbox["type"] as? String == "readOnly",
       sandbox["networkAccess"] as? Bool == false, let tid = thread["id"] as? String
     else { throw invalid }
+    if let model = start["model"] as? String, !model.isEmpty, model.count < 128,
+      !model.contains(where: { $0.isNewline })
+    {
+      resolvedModel = model
+    }
     try send(4, "turn/start", ["threadId": tid, "input": [["type": "text", "text": prompt]]])
     var result = ""
     while true {

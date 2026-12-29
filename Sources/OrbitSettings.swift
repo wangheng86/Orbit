@@ -289,7 +289,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         d.set(on, forKey: "OrbitAllowNames")
         if !on { w.sharing.revokeAll() }
       }
-      p.note("默认仅共享统计，按连接授权。数据可能被客户端发给远端模型，撤权无法收回已经发送的信息。应用内问答每次单独预览。")
+      p.note("默认仅共享统计，按连接授权。数据可能被客户端发给远端模型，撤权无法收回已经发送的信息。问答直接发送元数据和勾选项，点眼睛可预览全文。")
       p.divider()
       p.title("正在共享的目录")
       if w.sharing.active.isEmpty { p.note("没有正在共享的目录。") }

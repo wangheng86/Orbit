@@ -16,7 +16,7 @@ class Echo(BaseHTTPRequestHandler):
         if (
             self.path.endswith("/responses")
             or self.path.startswith("/v1/messages")
-            or body.get("model") == "fixture"
+            or body.get("model") in ["fixture", "default-model"]
         ):
             assert not body.get("tools") and "OrbitDemo" not in str(body)
             self.send_response(200)
@@ -24,11 +24,20 @@ class Echo(BaseHTTPRequestHandler):
             self.end_headers()
             if self.path.endswith("/responses"):
                 assert body["model"] == "gpt-5"
+                if "追问样本" in str(body):
+                    assert "首轮样本" in str(body) and "助手：ok" in str(body)
                 item = dict(
                     type="message",
                     id="msg_123",
                     role="assistant",
-                    content=[dict(type="output_text", text="ok")],
+                    content=[
+                        dict(
+                            type="output_text",
+                            text="## 归属待核实\n- **根据**扩展名 `.disk`，只能判断它可能是磁盘映像。\n- 请在 Finder 中查看「显示简介」。"
+                            if "请说明依据" in str(body)
+                            else "ok",
+                        )
+                    ],
                 )
                 events = [
                     dict(type="response.created", response=dict(id="r1")),
@@ -119,6 +128,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Echo) as server:
     env.setdefault("ORBIT_TEST_URL", "http://127.0.0.1:%d/v1" % server.server_port)
     with tempfile.TemporaryDirectory(dir="/private/tmp") as location:
         if env.get("ORBIT_TEST_NATIVE") == "1":
+            if env.get("ORBIT_TEST_BUDDY"):
+                env["PATH"] = env["ORBIT_TEST_BUDDY"] + ":" + env["PATH"]
             env["ORBIT_NATIVE_FIXTURE"] = location
             env["CODEX_HOME"] = location + "/registration"
             pathlib.Path(env["CODEX_HOME"]).mkdir()

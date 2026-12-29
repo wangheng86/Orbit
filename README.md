@@ -31,21 +31,27 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 **扫描只读取目录和文件元数据。** 扫描和加入列表不会更改文件。**在「待清理」中确认后会真实移动或删除文件。** 扫描结果和列表保存在内存中，退出后清空。
 
-## Orbit 2.0 Beta 1
+## Orbit 2.0 Beta 2
 
-[下载预发布版](https://github.com/wangheng86/Orbit/releases/tag/v2.0.0-beta.1) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
+[已发布版本](https://github.com/wangheng86/Orbit/releases) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
 
-退出 Alpha，解压 ZIP 并将 **Orbit Beta.app** 放入「应用程序」后再接入助手。Beta 沿用 Alpha 的偏好和注册记录，请勿同时运行两者。可与 1.0 并存。包采用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。请核对随附的 SHA-256。
+退出旧测试版，解压 ZIP 并将 **Orbit Beta.app** 放入「应用程序」后再接入助手。Beta 沿用 Alpha 的偏好和注册记录，请勿同时运行两者。可与 1.0 并存。包采用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。请核对随附的 SHA-256。
 
 ### 两个入口，按需选用
 
-- **我想问一个文件。** 扫描后选中项目，按 ⇧⌘I，在主窗口右侧点「使用 Codex」或「使用 DeepSeek Harness」。也可以在「设置 → AI 连接」点「连接问答」。沿用助手自己的登录和默认模型，首次使用前请在对应助手中登录。无需安装 Orbit CLI、开启访问或填写模型。输入问题后先预览，按需勾选名称、路径线索或上下文。
-- **我想从助手里查看扫描结果。** 在同一页点 Codex 的「开启访问」，Orbit 会登记并核对本机 MCP 服务。若从 Alpha 升级后显示「修复接入」，点它更新路径。重新加载 Codex 的 MCP 服务，然后在助手里发起请求。回到 Orbit 只批准自己发起的连接，默认仅共享统计。其他 MCP 客户端可点「复制接入配置」启用本机请求，再粘贴到客户端并重载。
+- **我想问一个文件。** 扫描后选中项目，按 ⇧⌘I，在主窗口右侧选用 Codex、DeepSeek Harness 或 WorkBuddy Code。也可以在「设置 → AI 连接」点「连接问答」。沿用助手自己的登录和默认模型，首次使用前请在对应助手中登录。无需安装 Orbit CLI、开启访问或填写模型。按 Return 或点「发送」会直接发送问题、元数据和勾选内容。名称和路径线索默认关闭。点眼睛可先查看完整提示词。
+- **我想从助手里查看扫描结果。** 在同一页点对应助手的「开启访问」。Codex 使用 CLI 注册，DSH 桌面版和 WorkBuddy 写入各自的用户配置。若从 Alpha 升级后显示「修复接入」，点它更新路径。重启对应助手或重新加载其 MCP 服务，然后在助手里发起请求。回到 Orbit 只批准自己发起的连接，默认仅共享统计。遇到同名冲突或不支持的配置格式，Orbit 会停止并提示。其他客户端仍可从「开发者」复制通用配置。
 
 <img src="docs/images/connect-guide.png" width="560" alt="AI 连接中每个助手的问答与访问操作">
 <img src="docs/images/first-question.png" width="900" alt="选中文件后直接在旭日图右侧选择助手并提问">
 
-「已选用」表示已选择问答助手。可选的「测试问答」会先征求同意，只发一条测试问题，可能消耗额度。「已登记」表示有本机注册记录。实际共享以当前已授权连接数为准。查看[测试记录和回退说明](docs/Beta-1.md)。
+「已选用」表示已选择问答助手。可选的「测试问答」会先征求同意，只发一条测试问题，可能消耗额度。「已登记」表示有本机注册记录。实际共享以当前已授权连接数为准。可在「AI 连接」移除各助手的接入，再关闭全部访问。此前版本的记录见 [Beta 1](docs/Beta-1.md)。
+
+### 追问和显示
+
+- 回答支持常用 Markdown，表格按字段逐行展示。Codex 回答上方显示本轮会话返回的模型名。
+- 首次回答后自动勾选「上下文」。数字表示可带入的问答轮数。仅携带相同文件、扫描和助手的成功问答，最多 12 轮、约两万字符。过长的单轮回答保留首尾，省略中间部分。取消勾选并成功发送后，后续追问从这轮开始。
+- 上下文可能含有先前分享过的名称或路径。需要彻底重新开始时，请清除会话。助手可能联网、收费并保留记录。
 
 ### 试用建议审阅
 
@@ -68,13 +74,13 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ### Beta 限制
 
-- Codex 和 DeepSeek Harness 使用独立短会话，不继承已有聊天。当前 DSH 适配仅开放给已验证的 0.2.1-rc.5。助手版本或工具隔离不兼容时会中止。
-- WorkBuddy 仅提供通用 MCP 配置，未完成登录实测。Claude Code 仍需在「更多选项」中配置兼容推理服务。自有模型服务也保留在此处。
+- 三个助手使用独立短会话，不继承已有聊天。当前 DSH 适配仅开放给已验证的 0.2.1-rc.5。助手版本或工具隔离不兼容时会中止。
+- WorkBuddy 桌面版与 Code CLI 的 MCP 配置独立。桌面版配置路径参考[腾讯 TeamAI 说明](https://github.com/Tencent/teamai-cli/blob/main/docs/guide/zh-CN/sharing.md)，未在桌面版实测。问答需要本机已登录的 WorkBuddy Code CLI 2.192.0 和 Node.js（/opt/homebrew/bin 或 /usr/local/bin）。已用临时客户端和模拟服务验证，无个人账号登录实测。Claude Code 仍需在「更多选项」中配置兼容推理服务。自有模型服务也保留在此处。
 - 协作默认关闭。远端推理服务或外部客户端可能留存已共享数据，撤权无法收回已发送的信息。连接断开或重扫后需重新授权。
 
 ### 开发验证
 
-执行 `./build.sh --debug` 和 `python3 Tests/Alpha/Smoke.py` 在图形会话中测试合成样本。默认使用临时本地模拟服务。设置 `ORBIT_TEST_UI_ONLY=1` 可跳过推理。安装匹配的助手后可启用 `ORBIT_TEST_NATIVE=1` 验证问答和快捷接入。将 `ORBIT_TEST_SDK` 指向装有 Python MCP SDK 的解释器可运行双客户端测试。调试包仅供本地测试，发布前重新执行常规构建。
+执行 `./build.sh --debug` 和 `python3 Tests/Alpha/Smoke.py` 在图形会话中测试合成样本。默认使用临时本地模拟服务。设置 `ORBIT_TEST_UI_ONLY=1` 可跳过推理。安装匹配的助手后可启用 `ORBIT_TEST_NATIVE=1` 验证问答和快捷接入。设置 `ORBIT_TEST_BUDDY` 为上述版本的临时包 bin 目录可加入 WorkBuddy 测试。将 `ORBIT_TEST_SDK` 指向装有 Python MCP SDK 的解释器可运行双客户端测试。调试包仅供本地测试，发布前重新执行常规构建。
 
 ## 开始使用
 
@@ -179,7 +185,7 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前分支版本为 **2.0.0-beta.1**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前分支版本为 **2.0.0-beta.2**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
 git clone --branch beta/2.0 https://github.com/wangheng86/Orbit.git
