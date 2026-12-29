@@ -141,7 +141,7 @@ final class AgentSession: @unchecked Sendable {
       [
         node.path, exe.path, "-p", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
         "--mcp-config", "{\"mcpServers\":{}}", "--no-session-persistence", "--output-format",
-        "json", "--max-turns", "1",
+        "stream-json", "--include-partial-messages", "--verbose", "--max-turns", "1",
       ], env: env, dir: dir, port: 0, allowed: node)
   }
 
@@ -393,8 +393,46 @@ final class AgentSession: @unchecked Sendable {
       }
     }
   }
+  private func buddyReply(_ output: FileHandle, chunk: @Sendable (String) -> Void) throws -> String
+  {
+    var pending = Data()
+    var total = 0
+    while true {
+      while !pending.contains(10) {
+        let more = output.availableData
+        total += more.count
+        guard total < 4_194_304, !more.isEmpty else {
+          throw ConnectError("WorkBuddy Code 未返回回答，请在 CLI 中登录后重试。")
+        }
+        pending.append(more)
+      }
+      let end = pending.firstIndex(of: 10)!
+      let line = pending[..<end]
+      pending.removeSubrange(...end)
+      if line.isEmpty { continue }
+      guard let event = try JSONSerialization.jsonObject(with: line) as? Obj else { throw invalid }
+      if event["type"] as? String == "result" {
+        guard event["subtype"] as? String == "success", event["is_error"] as? Bool == false,
+          let value = event["result"] as? String
+        else { throw ConnectError("WorkBuddy Code 未完成本轮问答。") }
+        return value
+      }
+      guard event["type"] as? String == "stream_event", let data = event["event"] as? Obj else {
+        continue
+      }
+      if let block = data["content_block"] as? Obj, block["type"] as? String == "tool_use" {
+        throw invalid
+      }
+      if let delta = data["delta"] as? Obj, delta["type"] as? String == "text_delta",
+        let text = delta["text"] as? String
+      {
+        chunk(text)
+      }
+    }
+  }
   private func talk(
-    _ process: Process, _ claude: Bool, _ dir: URL, _ prompt: String, buddy: Bool = false
+    _ process: Process, _ claude: Bool, _ dir: URL, _ prompt: String, buddy: Bool = false,
+    chunk: @Sendable (String) -> Void = { _ in }
   ) throws
     -> String
   {
@@ -403,16 +441,8 @@ final class AgentSession: @unchecked Sendable {
     if claude || buddy {
       try input.write(contentsOf: Data(prompt.utf8))
       try input.close()
+      if buddy { return try buddyReply(output, chunk: chunk) }
       let data = output.readDataToEndOfFile()
-      if buddy {
-        guard data.count < 4_194_304,
-          let events = try? JSONSerialization.jsonObject(with: data) as? [Obj],
-          let result = events.last, result["type"] as? String == "result",
-          result["subtype"] as? String == "success", result["is_error"] as? Bool == false,
-          let value = result["result"] as? String
-        else { throw ConnectError("WorkBuddy Code 未返回回答，请在 CLI 中登录后重试。") }
-        return value
-      }
       if data.isEmpty { throw ConnectError("Claude Code 未返回可用数据。") }
       guard let obj = try JSONSerialization.jsonObject(with: data) as? Obj,
         obj["is_error"] as? Bool != true, let text = obj["result"] as? String
@@ -447,6 +477,8 @@ final class AgentSession: @unchecked Sendable {
             let part = (update?["content"] as? Obj)?["text"] as? String
           {
             answer += part
+            guard answer.utf8.count <= 65536 else { throw invalid }
+            if method == "session/prompt" { chunk(part) }
           }
         } else if msg["id"] as? Int == id {
           guard let reply = msg["result"] as? Obj else { throw invalid }
@@ -466,7 +498,10 @@ final class AgentSession: @unchecked Sendable {
     try input.close()
     return result.1
   }
-  private func perform(_ agent: String, _ provider: Provider, _ prompt: String) throws -> String {
+  private func perform(
+    _ agent: String, _ provider: Provider, _ prompt: String,
+    chunk: @escaping @Sendable (String) -> Void
+  ) throws -> String {
     let dir = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(
       "orbit-turn-" + UUID().uuidString)
     try FileManager.default.createDirectory(
@@ -481,8 +516,10 @@ final class AgentSession: @unchecked Sendable {
       do {
         let value =
           try agent == "Codex"
-          ? codex(process, prompt)
-          : talk(process, agent == "Claude Code", dir, prompt, buddy: agent == "WorkBuddy Code")
+          ? codex(process, prompt, chunk: chunk)
+          : talk(
+            process, agent == "Claude Code", dir, prompt, buddy: agent == "WorkBuddy Code",
+            chunk: chunk)
         guard !value.isEmpty, value.utf8.count <= 65536 else { throw invalid }
         return value
       } catch {
@@ -524,7 +561,7 @@ final class AgentSession: @unchecked Sendable {
             return
           }
           let task = Task.detached {
-            try await TextInference.generate(provider, prompt: prompt) { _ in }
+            try await TextInference.generate(provider, prompt: prompt, chunk: chunk)
           }
           self.inference = task
           self.lock.unlock()
@@ -566,13 +603,17 @@ final class AgentSession: @unchecked Sendable {
     lock.unlock()
     stop()
   }
-  func answer(_ agent: String, _ provider: Provider, _ prompt: String) async throws -> String {
+  func answer(
+    _ agent: String, _ provider: Provider, _ prompt: String,
+    chunk: @escaping @Sendable (String) -> Void
+  ) async throws -> String {
     try await withTaskCancellationHandler(
       operation: {
         try await withCheckedThrowingContinuation { continuation in
           DispatchQueue.global().asyncAfter(deadline: .now() + 380) { [weak self] in self?.stop() }
           DispatchQueue.global(qos: .utility).async {
-            continuation.resume(with: Result { try self.perform(agent, provider, prompt) })
+            continuation.resume(
+              with: Result { try self.perform(agent, provider, prompt, chunk: chunk) })
           }
         }
       }, onCancel: { self.stop() })
@@ -658,7 +699,9 @@ extension AgentSession {
         }
       }, onCancel: { self.stop() })
   }
-  private func codex(_ process: Process, _ prompt: String) throws -> String {
+  private func codex(_ process: Process, _ prompt: String, chunk: @Sendable (String) -> Void) throws
+    -> String
+  {
     try connected(process) { call, send, next in
       // Do not inherit a user's workspace write permissions for Orbit questions.
       var options: Obj = [
@@ -694,6 +737,8 @@ extension AgentSession {
       else { throw ConnectError("Codex 未采用所选模型或思考强度。请重新选择，问题尚未发送。") }
       try send(4, "turn/start", ["threadId": tid, "input": [["type": "text", "text": prompt]]])
       var result = ""
+      var streamingID: String?
+      var received = 0
       while true {
         let msg = try next()
         guard msg["error"] == nil else { throw ConnectError("Codex 拒绝了本轮请求，请检查模型是否可用。") }
@@ -702,6 +747,15 @@ extension AgentSession {
         else { continue }
         if method == "error", params["willRetry"] as? Bool == false {
           throw Self.turnError(params["error"])
+        }
+        if method == "item/agentMessage/delta", let part = params["delta"] as? String,
+          let id = params["itemId"] as? String
+        {
+          received += part.utf8.count
+          guard received <= 65536 else { throw invalid }
+          if let previous = streamingID, previous != id { chunk("\n\n") }
+          streamingID = id
+          chunk(part)
         }
         if method == "item/started" || method == "item/completed" {
           guard let item = params["item"] as? Obj, let type = item["type"] as? String,

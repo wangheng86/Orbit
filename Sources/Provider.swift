@@ -158,10 +158,10 @@ enum TextInference {
       else {
         throw ConnectError("此助手尚不支持隔离问答。")
       }
-      return try await session.answer(agent, provider, prompt)
+      return try await session.answer(agent, provider, prompt, chunk: chunk)
     }
     if let agent = provider.agent {
-      return try await session.answer(agent, provider, prompt)
+      return try await session.answer(agent, provider, prompt, chunk: chunk)
     }
     return try await generate(provider, prompt: prompt, chunk: chunk)
   }

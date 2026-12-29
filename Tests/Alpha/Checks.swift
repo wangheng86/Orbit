@@ -228,6 +228,15 @@ import AppKit
           "verified status and draft")
         shot(w.settings.window, "connected")
         w.settings.window.orderOut(nil)
+        w.questions.input.stringValue = "首轮样本"
+        w.questions.submit()
+        await wait(0.2)
+        check(map.window?.attachedSheet != nil && w.questions.task == nil, "first consent")
+        if let sheet = map.window?.attachedSheet {
+          map.window?.endSheet(sheet, returnCode: .cancel)
+        }
+        await wait(0.2)
+        w.preferences.set(true, forKey: "OrbitChatConsent")
         w.questions.start(native, "hello", "这是什么文件？")
         for _ in 0..<250 where w.questions.task != nil { await wait(0.04) }
         check(w.questions.history.contains("ok"), "native docked reply")
@@ -237,8 +246,22 @@ import AppKit
         for q in ["首轮样本", "追问样本"] {
           w.questions.input.stringValue = q
           w.questions.submit()
-          check(map.window?.attachedSheet == nil, "direct message")
+          check(
+            map.window?.attachedSheet == nil && w.questions.input.stringValue.isEmpty,
+            "direct message")
+          if q == "首轮样本" {
+            w.questions.input.stringValue = "下一条草稿"
+            for _ in 0..<300 where w.questions.output.isEmpty && w.questions.task != nil {
+              await wait(0.015)
+            }
+            await wait(0.09)
+            check(
+              w.questions.task != nil && w.questions.answer.string.contains("首段正在显示"),
+              "visible stream before done")
+            shot(map.window!, "stream")
+          }
           for _ in 0..<350 where w.questions.task != nil { await wait(0.04) }
+          if q == "首轮样本" { check(w.questions.input.stringValue == "下一条草稿", "draft intact") }
           check(w.questions.history.contains(q), "followup")
         }
         w.questions.remember("长问题", String(repeating: "长", count: 25000), includingPrevious: true)
@@ -321,14 +344,43 @@ import AppKit
         map.mouseUp(with: chartEvent(.leftMouseUp, point))
       }
       w.questions.remember("旧问题", "旧回答", includingPrevious: false)
-      w.questions.name.state = .on
+      let field = w.questions.input
+      await wait(0.2)
+      field.stringValue = "比较"
+      map.window?.makeFirstResponder(field)
+      if let editor = field.currentEditor() as? NSTextView {
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        editor.insertText("@", replacementRange: editor.selectedRange())
+      } else {
+        check(false, "missing active editor")
+      }
+      await wait(0.25)
+      check(field.stringValue == "比较", "mention text " + field.stringValue)
+      check(w.questions.picker.search.window?.isVisible == true, "popover visibility")
+      if let editor = w.questions.picker.search.currentEditor() as? NSTextView {
+        editor.insertText("child", replacementRange: editor.selectedRange())
+      }
+      await wait(0.25)
+      check(w.questions.picker.matches.first?.name == "child", "mention finds nested file")
+      w.questions.picker.search.currentEditor()?.doCommand(
+        by: #selector(NSResponder.insertNewline(_:)))
+      await wait(0.18)
+      check(
+        w.questions.references.first?.name == "child" && w.questions.attached.count == 2, "attach")
+      w.preferences.set(true, forKey: "OrbitChatNames")
+      check(
+        w.questions.message("比较").contains("child")
+          && w.questions.message("比较").contains("OrbitDemo.disk"), "mention prompt")
+      w.preferences.set(false, forKey: "OrbitChatNames")
+      check(!w.questions.message("比较").contains("OrbitDemo.disk"), "mention privacy")
+      shot(map.window!, "attached")
       w.questions.input.stringValue = "未发送的草稿"
       map.mouseMoved(with: chartEvent(.mouseMoved, sectorCenter(subfolder)))
       check(w.questions.target === item && !w.questions.history.isEmpty, "hover preserves chat")
       clickChart(sectorCenter(subfolder))
       check(
         w.questions.target === subfolder && w.questions.evidence?.title == "subfolder"
-          && w.questions.name.state == .off && w.questions.history.isEmpty
+          && w.questions.references.first?.name == "child" && w.questions.history.isEmpty
           && w.questions.input.stringValue == "未发送的草稿", "directory follows")
       await wait(0.48)
       let child = subfolder.children.first!
@@ -366,6 +418,7 @@ import AppKit
       await wait(0.15)
       print("settings sheet closed")
       w.settings.window.orderOut(nil)
+      w.preferences.set(true, forKey: "OrbitChatConsent")
       print("opening ask")
       w.ask(item)
       await wait(0.2)

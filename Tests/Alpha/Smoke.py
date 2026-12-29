@@ -3,6 +3,7 @@ import os
 import pathlib
 import subprocess
 import threading
+import time
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -28,8 +29,9 @@ class Echo(BaseHTTPRequestHandler):
                     assert body["reasoning"]["effort"] == "high"
                 else:
                     assert body["model"] == "gpt-5"
+                first = "首轮样本" in str(body) and "追问样本" not in str(body)
                 if "追问样本" in str(body):
-                    assert "首轮样本" in str(body) and "助手：ok" in str(body)
+                    assert "首轮样本" in str(body) and "助手：首段正在显示" in str(body)
                 item = dict(
                     type="message",
                     id="msg_123",
@@ -43,6 +45,8 @@ class Echo(BaseHTTPRequestHandler):
                         )
                     ],
                 )
+                if first:
+                    item["content"][0]["text"] = "首段正在显示，完整回答。"
                 events = [
                     dict(type="response.created", response=dict(id="r1")),
                     dict(type="response.output_item.done", item=item, output_index=0),
@@ -51,6 +55,28 @@ class Echo(BaseHTTPRequestHandler):
                         response=dict(id="r1", status="completed", output=[item]),
                     ),
                 ]
+                if first:
+                    events[1:1] = [
+                        dict(
+                            type="response.output_item.added",
+                            output_index=0,
+                            item=dict(item, content=[]),
+                        ),
+                        dict(
+                            type="response.output_text.delta",
+                            item_id="msg_123",
+                            output_index=0,
+                            content_index=0,
+                            delta="首段正在显示",
+                        ),
+                        dict(
+                            type="response.output_text.delta",
+                            item_id="msg_123",
+                            output_index=0,
+                            content_index=0,
+                            delta="，完整回答。",
+                        ),
+                    ]
             elif self.path.startswith("/v1/messages"):
                 events = [
                     dict(
@@ -104,6 +130,9 @@ class Echo(BaseHTTPRequestHandler):
                         + "\n\n"
                     ).encode()
                 )
+                if e.get("delta") == "首段正在显示":
+                    self.wfile.flush()
+                    time.sleep(0.65)
             if not "type" in events[0]:
                 self.wfile.write(b"data: [DONE]\n\n")
             return

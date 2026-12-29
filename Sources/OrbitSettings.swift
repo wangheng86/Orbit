@@ -285,11 +285,22 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         "已授权 · " + String(w.sharing.active.count), p.button("管理授权…") { [unowned self] in show(5) })
       if let problem = w.sharing.problem { p.note(problem) }
     case 5:
+      p.title("应用内问答")
+      for (key, label) in [("OrbitChatNames", "附带文件和目录名称"), ("OrbitChatPaths", "附带脱敏路径和应用线索")] {
+        p.toggle(label, d.bool(forKey: key)) { [unowned self] value in
+          d.set(value, forKey: key)
+          d.set(true, forKey: "OrbitChatConsent")
+          w.questions.reset(keepReferences: true)
+        }
+      }
+      p.note("问答会附带引用项目的元数据和最近对话。更改共享选项会清空当前对话。发送前可点眼睛查看内容。")
+      p.divider()
+      p.title("外部助手")
       p.toggle("授权时可选择共享文件名", d.bool(forKey: "OrbitAllowNames")) { [unowned self] on in
         d.set(on, forKey: "OrbitAllowNames")
         if !on { w.sharing.revokeAll() }
       }
-      p.note("默认仅共享统计，按连接授权。数据可能被客户端发给远端模型，撤权无法收回已经发送的信息。问答直接发送元数据和勾选项，点眼睛可预览全文。")
+      p.note("默认仅共享统计，按连接授权。数据可能被客户端发给远端模型，撤权无法收回已经发送的信息。")
       p.divider()
       p.title("正在共享的目录")
       if w.sharing.active.isEmpty { p.note("没有正在共享的目录。") }
@@ -345,6 +356,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
             for k in [
               "OrbitAppearance", "OrbitChartTheme", "OrbitRankWidth", "OrbitTimeMetric",
               "OrbitOpenAtStart", "OrbitFileMode", "OrbitFocus", "OrbitEnabled", "OrbitMCP",
+              "OrbitChatConsent", "OrbitManualReferences", "OrbitChatNames", "OrbitChatPaths",
               "OrbitSuggest", "OrbitAllowNames", "OrbitFollow", "OrbitShow", "OrbitMarks",
               "scanProtectedLocations",
             ] { d.removeObject(forKey: k) }
