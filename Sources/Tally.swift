@@ -109,7 +109,8 @@ extension RankPanel {
     }
     @objc func collectSelection() {
         guard tally.hasItems,!reviewing else {return}
-        collect(targets(nil))
+        let origin = convert(P(x:addSelection.frame.midX,y:addSelection.frame.midY),to:nil)
+        collect(targets(nil),originInWindow:origin)
     }
     private func updateTally() {
         guard let map else {return}

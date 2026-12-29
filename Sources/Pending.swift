@@ -20,8 +20,8 @@ struct PendingList {
     }
     var canUndo:Bool {!history.isEmpty}
     mutating func change(_ nodes:[Node],remove:Bool) {
-        let targets = Set(nodes.map(ObjectIdentifier.init))
         if remove {
+            let targets = Set(nodes.map(ObjectIdentifier.init))
             guard entries.contains(where:{targets.contains(ObjectIdentifier($0.node))}) else {return}
             save()
             entries.removeAll{targets.contains(ObjectIdentifier($0.node))}
@@ -109,27 +109,53 @@ extension RankPanel {
         if reviewing {review.refresh()}
         map.needsDisplay = true
     }
-    @discardableResult func collect(_ nodes:[Node],remove:Bool = false)->Bool {
+    // Keyboard and main-menu actions have no pointer event. Prefer the
+    // visible selection, then its header or the corresponding chart sector.
+    private func pendingOrigin(_ node:Node,in map:MapView)->P {
+        if !rows.isHiddenOrHasHiddenAncestor {
+            let visible = rows.rows(in:rows.visibleRect)
+            for index in visible.location..<NSMaxRange(visible) {
+                guard let item = map.rankedNode(index),item === node || tally.contains(item),
+                      let cell = rows.view(atColumn:0,row:index,makeIfNecessary:false) as? RankCell else {continue}
+                let point = P(x:cell.leadingItem.midX,y:cell.leadingItem.midY)
+                if cell.visibleRect.contains(point) {return cell.convert(point,to:nil)}
+            }
+            if !addSelection.isHidden {return convert(P(x:addSelection.frame.midX,y:addSelection.frame.midY),to:nil)}
+        }
+        if let sector = map.sectors.first(where:{$0.node === node}) {
+            let angle = (sector.start+sector.end)*Double.pi
+            let radius = map.hole+map.step*(Double(sector.level)+0.5)
+            return map.convert(P(x:map.center.x+radius*sin(angle),y:map.center.y-radius*cos(angle)),to:nil)
+        }
+        return map.convert(map.center,to:nil)
+    }
+    @discardableResult func collect(_ nodes:[Node],remove:Bool = false,originInWindow:P? = nil)->Bool {
         guard let map,!map.scanning,!cleaning,!nodes.isEmpty else {return false}
         let items = nodes.compactMap(map.originalNode)
         guard items.count == nodes.count else {map.footer.confirm("请在全部占用中选择实际文件或文件夹");return false}
+        // A drop already carries its own cargo back to the tray.
+        let animate = !remove && receiver == nil && !map.reduceMotion
+        let before = animate ? Set(pending.entries.map{ObjectIdentifier($0.node)}) : []
         pending.change(items,remove:remove)
+        let added = pending.entries.lazy.filter{!before.contains(ObjectIdentifier($0.node))}
+        // A repeated click must not interrupt an in-flight addition.
+        if animate && added.isEmpty && tray.flight != nil {return true}
         if map.divider?.shown == false {map.divider?.setShown(true,animated:false)}
         refreshPending()
         map.inspector.dismiss()
         map.footer.confirm(remove ? "已从待清理中移除" : "待清理 · \(pending.entries.count) 项 · "+bytes(pending.amount))
+        if animate,let host = map.divider,let first = added.first,
+           let index = items.firstIndex(where:{$0 === first.node}) {
+            let node = nodes[index]
+            host.layoutSubtreeIfNeeded()
+            let origin = originInWindow ?? pendingOrigin(node,in:map)
+            tray.receive(from:host.convert(origin,from:nil),in:host,node:node,count:added.count,color:map.color(node))
+        }
         return true
     }
     @objc func changePending(_ item:NSMenuItem) {
         let node = item.representedObject as? Node
-        let before = Set(pending.entries.map{ObjectIdentifier($0.node)})
-        guard collect(targets(node),remove:item.tag == 1),item.tag != 1,
-              let node,let point = (item.menu as? RankActionMenu)?.originInWindow,
-              let map,!map.reduceMotion,let host = map.divider else {return}
-        let count = pending.entries.lazy.filter{!before.contains(ObjectIdentifier($0.node))}.count
-        guard count > 0 else {return}
-        host.layoutSubtreeIfNeeded()
-        tray.receive(from:host.convert(point,from:nil),in:host,node:node,count:count,color:map.color(node))
+        collect(targets(node),remove:item.tag == 1,originInWindow:(item.menu as? RankActionMenu)?.originInWindow)
     }
     @objc func undoPending() {guard !cleaning else {return};pending.undo();refreshPending()}
     @objc func openPending() {
@@ -774,11 +800,11 @@ extension PendingReview {
     }
 }
 
-// A non-interactive overlay for the menu gesture. The list changes immediately,
+// A non-interactive overlay for button, keyboard and menu actions. The list changes immediately,
 // so leaving this view or disabling animation never delays a queued operation.
 final class PendingFlight:NSView {
     private let image = NSImageView()
-    private let badge = NSTextField(labelWithString:"")
+    let badge = NSTextField(labelWithString:"")
     private var timer:Timer?
     override func hitTest(_ point:P)->NSView? {nil}
     override func viewDidMoveToSuperview() {
@@ -792,6 +818,7 @@ final class PendingFlight:NSView {
         layer?.shadowOffset = CGSize(width:0,height:-1)
         let glyph = count > 1 ? "doc.on.doc.fill" : folder ? "folder.fill" : "doc.fill"
         image.image = NSImage(systemSymbolName:glyph,accessibilityDescription:nil)
+        image.symbolConfiguration = .init(pointSize:26,weight:.medium)
         image.imageScaling = .scaleProportionallyUpOrDown
         image.contentTintColor = color
         addSubview(image)

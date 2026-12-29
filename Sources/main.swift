@@ -1314,13 +1314,52 @@ if CommandLine.arguments.contains("--check") {
         expect(marked.accessibilityLabel()?.hasPrefix("待清理，") == false && !struck(marked) && marked.name.alphaValue == 1)
         expect(ranking.pending.entries.isEmpty)
         expect(!ranking.addSelection.isHidden && ranking.timeMenu.isHidden)
-        ranking.addSelection.performClick(nil)
+        func checkFlight(from start:P,_ name:String) {
+            guard !view.reduceMotion else {expect(ranking.tray.flight == nil);return}
+            guard let flight = ranking.tray.flight else {expect(false);return}
+            expect(flight.superview === body)
+            expect(hypot(flight.frame.midX-start.x,flight.frame.midY-start.y)<2)
+            if last > 0 {expect(flight.badge.stringValue == String(last+1))}
+            let box = ranking.tray.symbol
+            let end = box.convert(P(x:box.bounds.midX,y:box.bounds.midY),to:body)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.22))
+            expect(flight.frame.midY < start.y && flight.frame.midY > end.y && flight.alphaValue > 0)
+            capture(name)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.38))
+            expect(ranking.tray.flight == nil && flight.superview == nil)
+            expect(hypot(flight.frame.midX-end.x,flight.frame.midY-end.y)<1)
+        }
+        ranking.layoutSubtreeIfNeeded()
+        let button = ranking.addSelection
+        let buttonStart = button.convert(P(x:button.bounds.midX,y:button.bounds.midY),to:body)
+        button.performClick(nil)
         expect(ranking.pending.amount == expected)
+        checkFlight(from:buttonStart,"button-flight")
+        button.performClick(nil)
+        expect(ranking.tray.flight == nil && ranking.pending.entries.count == last+1)
         ranking.undoPending()
+        if last > 0 {
+            expect(ranking.collect([view.rankedNode(0)!]))
+            button.performClick(nil)
+            expect(ranking.pending.entries.count == last+1)
+            if !view.reduceMotion {
+                let partial = ranking.tray.flight
+                expect(partial?.badge.stringValue == (last == 1 ? "" : String(last)))
+                ranking.collectSelection()
+                expect(ranking.tray.flight === partial)
+            }
+            ranking.undoPending()
+            expect(ranking.pending.entries.count == 1 && ranking.tray.flight == nil)
+            ranking.undoPending()
+            expect(ranking.pending.entries.isEmpty)
+        }
         let shortcut = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,timestamp:0,
             windowNumber:window.windowNumber,context:nil,characters:"\u{7f}",charactersIgnoringModifiers:"\u{7f}",isARepeat:false,keyCode:51)!
+        let rowStart = marked.convert(P(x:marked.leadingItem.midX,y:marked.leadingItem.midY),to:body)
         expect(window.performKeyEquivalent(with:shortcut))
         expect(ranking.pending.amount == expected && ranking.pending.entries.count == last+1)
+        checkFlight(from:rowStart,"keyboard-flight")
+        print("表头按钮和 ⌘⌫ 的飞入起点、途中位置、新增数量、落箱、重复加入和撤销通过")
         ranking.collect(ranking.targets(nil))
         expect(ranking.pending.entries.count == last+1)
         let review = ranking.review
@@ -1368,6 +1407,7 @@ if CommandLine.arguments.contains("--check") {
                 expect(receiver.updateTarget(at:target) == .copy && receiver.icon.contentTintColor == .systemBlue)
                 capture("drag-ready")
                 expect(receiver.receive(at:target))
+                expect(ranking.tray.flight == nil)
             }
             ranking.endPendingDrag()
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
