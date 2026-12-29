@@ -80,7 +80,8 @@ final class RankingTable:NSTableView {
         panel?.map?.inspector.dismiss()
         let index = row(at:convert(event.locationInWindow,from:nil))
         guard let panel,let node = panel.map?.rankedNode(index) else {return nil}
-        let origin = convert(P(x:18,y:rect(ofRow:index).minY+20),to:nil)
+        let column = RankGrid(width:panel.bounds.width).icon
+        let origin = convert(P(x:convert(.zero as NSPoint,from:panel).x+column,y:rect(ofRow:index).minY+20),to:nil)
         return panel.actions(for:node,origin:origin)
     }
     private var tracker:NSTrackingArea?
@@ -132,8 +133,9 @@ final class RankingTable:NSTableView {
 private struct RankGrid {
     let width:CGFloat
     let margin:CGFloat = 16
-    let text:CGFloat = 41
-    var icon:CGFloat {margin+8}
+    // Reserve the same leading gutter for both queued and ordinary rows.
+    var icon:CGFloat {margin+18}
+    var text:CGFloat {icon+15}
     var action:CGFloat {width-margin-11}
     var amount:CGFloat {action-15}
     var valueWidth:CGFloat {width < 350 ? 80 : 90}
@@ -145,6 +147,8 @@ final class RankCell:NSTableCellView {
     let amount = NSTextField(labelWithString:"")
     let subtitle = NSTextField(labelWithString:"")
     let pendingLabel = NSTextField(labelWithString:"待清理")
+    var pendingStripe:R {R(x:1,y:10,width:3,height:max(0,bounds.height-20))}
+    var leadingItem:R {check.isHidden ? icon.frame : check.frame}
     private let pendingInk = surface(0xA94D03,0xFFB761)
     let time = NSTextField(labelWithString:"")
     private var usageTask:Operation?
@@ -226,8 +230,9 @@ final class RankCell:NSTableCellView {
         let dx = isDescendant(of:panel) ? convert(.zero as NSPoint,from:panel).x : -frame.minX
         let text = grid.text+dx, end = grid.amount+dx, action = grid.action+dx
         // NSTextField adds two points of text padding on either side.
-        icon.frame = R(x:grid.icon+dx-8,y:10,width:16,height:18)
-        check.frame = R(x:grid.icon+dx-3,y:20,width:19,height:22)
+        let gutter = pendingStripe.maxX+5
+        icon.frame = R(x:max(gutter,grid.icon+dx-8),y:10,width:16,height:18)
+        check.frame = R(x:max(gutter,grid.icon+dx-9),y:20,width:19,height:22)
         name.frame = R(x:text-2,y:10,width:grid.nameWidth+4,height:21)
         amount.frame = R(x:end-grid.valueWidth-2,y:11,width:grid.valueWidth+4,height:19)
         arrow.frame = R(x:action-6,y:13,width:12,height:13)
@@ -297,7 +302,7 @@ final class RankCell:NSTableCellView {
         let rect = bounds.insetBy(dx:0,dy:1)
         if let highlight {box(rect,highlight,8)}
         if !pendingLabel.isHidden {
-            box(R(x:1,y:10,width:3,height:bounds.height-20),pendingInk,1.5)
+            box(pendingStripe,pendingInk,1.5)
         }
         if keyboardFocus {
             NSColor.controlAccentColor.withAlphaComponent(0.6).setStroke()

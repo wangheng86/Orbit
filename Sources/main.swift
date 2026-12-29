@@ -1138,6 +1138,8 @@ if CommandLine.arguments.contains("--check") {
         guard let cell = panel.rows.view(atColumn:0,row:0,makeIfNecessary:true) as? RankCell else {exit(1)}
         cell.layoutSubtreeIfNeeded()
         checkActivity(cell)
+        expect(cell.leadingItem.minX >= cell.pendingStripe.maxX+5)
+        expect(cell.leadingItem.maxX < cell.name.frame.minX)
         let name = cell.convert(cell.name.frame,to:panel)
         let amount = cell.convert(cell.amount.frame,to:panel)
         let meter = cell.convert(cell.meter.frame,to:panel)
@@ -1254,6 +1256,9 @@ if CommandLine.arguments.contains("--check") {
         expect(ranking.pending.amount == expected && ranking.pending.entries.count == last+1)
         let marked = table.view(atColumn:0,row:0,makeIfNecessary:true) as! RankCell
         expect(!marked.pendingLabel.isHidden)
+        marked.layoutSubtreeIfNeeded()
+        expect(marked.leadingItem.minX >= marked.pendingStripe.maxX+5)
+        expect(marked.leadingItem.maxX < marked.name.frame.minX)
         expect((ranking.tray.flight == nil) == view.reduceMotion)
         if !view.reduceMotion {
             RunLoop.current.run(until:Date().addingTimeInterval(0.19))
@@ -1321,8 +1326,28 @@ if CommandLine.arguments.contains("--check") {
             expect(ranking.pending.amount == (accept ? expected : 0))
         }
         print("底部展开、防误触距离、空手收回、带项目收回和入口恢复通过")
+        ranking.setSum(false)
+        capture("pending-icons")
+        for row in 0...last {
+            guard let cell = table.view(atColumn:0,row:row,makeIfNecessary:true) as? RankCell else {exit(1)}
+            cell.layoutSubtreeIfNeeded()
+            expect(!cell.pendingLabel.isHidden && !cell.icon.isHidden)
+            expect(cell.icon.frame.minX >= cell.pendingStripe.maxX+5)
+            expect(cell.icon.frame.maxX < cell.name.frame.minX)
+        }
+        ranking.toggleSum()
         ranking.openPending()
         expect(ranking.reviewing && review.selection.amount == expected)
+        for width:CGFloat in [310,387,540,beforeWidth] {
+            body.resizePanel(width)
+            shell.view.layoutSubtreeIfNeeded()
+            let left = review.trash.frame, right = review.alternate.frame
+            expect(left.size == right.size && left.minY == right.minY && left.maxX+8 <= right.minX)
+            expect(left.width >= review.trash.intrinsicContentSize.width && right.width >= review.alternate.intrinsicContentSize.width)
+            expect(review.scroll.frame.maxY < review.note.frame.minY && review.note.frame.maxY < left.minY)
+            if width == 310 {capture("review-narrow")}
+        }
+        print("待清理色条、图标和复选框间距及并排操作按钮通过")
         capture("review")
         let oldAppearance = NSApp.appearance
         NSApp.appearance = NSAppearance(named:.darkAqua)

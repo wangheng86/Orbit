@@ -468,13 +468,9 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         heading.font = .systemFont(ofSize:19,weight:.semibold)
         clear.target = self
         clear.action = #selector(clearAll)
-        alternate.target = self
-        alternate.action = #selector(ask(_:))
-        for b in [clear,alternate] {
-            b.isBordered = false
-            b.font = .systemFont(ofSize:13)
-            b.contentTintColor = .controlAccentColor
-        }
+        clear.isBordered = false
+        clear.font = .systemFont(ofSize:13)
+        clear.contentTintColor = .controlAccentColor
         for f in [caption,note,empty,amount] {
             f.alignment = .center
             f.textColor = .secondaryLabelColor
@@ -502,12 +498,13 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        trash.target = self
-        trash.action = #selector(ask(_:))
-        trash.bezelStyle = .rounded
-        trash.controlSize = .large
-        trash.image = NSImage(systemSymbolName:"trash",accessibilityDescription:nil)
-        trash.imagePosition = .imageLeading
+        for button in [trash,alternate] {
+            button.target = self
+            button.action = #selector(ask(_:))
+            button.bezelStyle = .rounded
+            button.controlSize = .large
+        }
+        trash.contentTintColor = .controlAccentColor
         alternate.contentTintColor = .systemRed
         for v:NSView in [previous,heading,clear,packageIcon,amount,caption,scroll,empty,note,trash,alternate] {addSubview(v)}
     }
@@ -535,12 +532,14 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         packageIcon.frame = R(x:w/2-16,y:68,width:32,height:32)
         amount.frame = R(x:10,y:119,width:w-20,height:38)
         caption.frame = R(x:10,y:157,width:w-20,height:22)
-        scroll.frame = R(x:0,y:190,width:w,height:max(0,h-315))
+        scroll.frame = R(x:0,y:190,width:w,height:max(0,h-286))
         table.sizeLastColumnToFit()
         empty.frame = R(x:8,y:scroll.frame.midY-25,width:w-16,height:58)
-        note.frame = R(x:5,y:h-111,width:w-10,height:19)
-        trash.frame = R(x:16,y:h-87,width:w-32,height:40)
-        alternate.frame = R(x:10,y:h-38,width:w-20,height:27)
+        note.frame = R(x:12,y:h-83,width:w-24,height:19)
+        let gap:CGFloat = 8
+        let width = floor((w-32-gap)/2)
+        trash.frame = R(x:16,y:h-56,width:width,height:40)
+        alternate.frame = R(x:w-16-width,y:h-56,width:width,height:40)
     }
     func refresh() {
         guard let panel else {return}
@@ -569,7 +568,7 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         empty.isHidden = count>0
         trash.isEnabled = !items.isEmpty && !panel.cleaning && panel.map?.scanning == false
         alternate.isEnabled = trash.isEnabled
-        note.stringValue = items.isEmpty ? "勾选要处理的项目" : "下一步将核对所选项目并长按确认"
+        note.stringValue = items.isEmpty ? "勾选要处理的项目" : "选择操作后，在弹窗中长按确认"
         table.deselectAll(nil)
         table.reloadData()
         panel.map?.updateAgeSummary()
