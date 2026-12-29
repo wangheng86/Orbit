@@ -76,6 +76,7 @@ import AppKit
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
       try Data([2]).write(to: folder.appendingPathComponent("child"))
       map.start(base)
+      check(!map.panel.askButton.isEnabled, "no questions during scan")
       for _ in 0..<150 where map.scanning { await wait(0.03) }
       check(map.source == base && map.root.children.count == 12, "scan")
       let reg = Registration(binary: w.installer.registration.binary, home: base, environment: [:])
@@ -172,6 +173,25 @@ import AppKit
         check(w.settings.page.frame.height > 75, "layout \(i)")
         shot(w.settings.window, "page-\(i)")
       }
+      w.settings.show(9)
+      let template = w.settings.templateEditor
+      let custom = "请始终使用中文，先列风险，再解释依据。"
+      template.input.insertText(
+        custom,
+        replacementRange: NSRange(location: 0, length: (template.input.string as NSString).length))
+      check(PromptTemplate.value(w.preferences) == custom, "template autosave")
+      w.settings.show(0)
+      w.settings.show(9)
+      check(template.input.string == custom, "template reopen")
+      let prompt = w.questions.message("示例")
+      check(
+        prompt.contains(custom) && prompt.contains("禁止执行系统操作") && prompt.contains("本轮无联网搜索权限")
+          && !prompt.contains("OrbitDemo"), "template respects privacy")
+      template.resetTemplate()
+      check(
+        template.input.string == PromptTemplate.standard
+          && w.preferences.object(forKey: PromptTemplate.key) == nil, "template reset")
+      print("PASS template save, reuse, restore, fixed boundaries")
       w.settings.show(3)
       await wait(0.15)
       if let fixture = ProcessInfo.processInfo.environment["ORBIT_NATIVE_FIXTURE"],
@@ -207,8 +227,34 @@ import AppKit
         print("PASS one-click controls and separate permissions")
       }
       w.settings.window.orderOut(nil)
+      if let host = map.divider, let window = map.window {
+        let saved = host.preferred
+        for width: CGFloat in [310, 520] {
+          host.preferred = width
+          host.arrange()
+          await wait(0.2)
+          shot(window, "rank-\(Int(width))", view: window.contentView?.superview)
+          check(
+            map.rankingControl.frame.maxX + 8 <= map.panel.askButton.frame.minX,
+            "rank actions spacing")
+        }
+        host.preferred = saved
+        host.arrange()
+        await wait(0.2)
+      }
       let oldY = map.panel.scroll.contentView.bounds.minY
-      w.ask(item)
+      check(map.panel.askButton.isEnabled, "questions available after scan")
+      map.panel.askButton.performClick(nil)
+      check(
+        map.divider?.chat === w.questions && w.questions.target === map.current,
+        "ask current directory")
+      w.questions.close()
+      check(map.panel.scroll.contentView.bounds.minY == oldY, "return from directory question")
+      let row = (0..<map.rowCount).first { map.rankedNode($0) === item }!
+      map.panel.rows.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+      map.panel.askButton.performClick(nil)
+      check(w.questions.target === item, "ask selected item")
+      map.panel.rows.deselectAll(nil)
       await wait(0.18)
       shot(map.window!, "first-question")
       w.questions.input.stringValue = "请分析这个项目"
@@ -374,7 +420,40 @@ import AppKit
         check(
           w.questions.answer.string.contains("•  根据")
             && !w.questions.answer.string.contains("**根据"), "display markdown")
+        check(w.questions.moreMenu().item(withTitle: "加入 AI 建议") != nil, "suggestion after success")
+        check(w.questions.moreMenu().item(withTitle: "提示词模板…") != nil, "template menu")
+        let scanMenu = NSMenu()
+        map.menuNeedsUpdate(scanMenu)
+        check(
+          scanMenu.item(withTitle: map.modeName)?.state == .on
+            && scanMenu.item(withTitle: "扫描设置与权限…") != nil, "scope menu")
         shot(map.window!, "render")
+        if let host = map.divider, let window = map.window {
+          let saved = host.preferred
+          w.questions.codex.chooseModel("gpt-6.2-sol")
+          let appearance = window.appearance
+          let frame = window.frame
+          for width: CGFloat in [310, 520] {
+            window.setContentSize(NSSize(width: width == 310 ? 900 : 1260, height: 760))
+            host.preferred = width
+            window.appearance = NSAppearance(named: width == 310 ? .aqua : .darkAqua)
+            host.arrange()
+            await wait(0.25)
+            shot(window, "layout-\(Int(width))", view: window.contentView?.superview)
+            let transcript = w.questions.answer
+            check(transcript.subviews.count >= 2, "independent turns")
+            let bubble = transcript.subviews.last!.subviews.compactMap { $0 as? NSBox }.first!
+            check(
+              bubble.frame.width < width * 0.6 && bubble.frame.minX > 0,
+              "right aligned short question")
+          }
+          w.questions.codex.chooseModel(nil)
+          window.appearance = appearance
+          window.setFrame(frame, display: true)
+          host.preferred = saved
+          host.arrange()
+          await wait(0.15)
+        }
         let controls = w.questions.codex
         for _ in 0..<250 where !controls.model.isEnabled { await wait(0.04) }
         check(!controls.model.isHidden && controls.model.isEnabled, "model control")

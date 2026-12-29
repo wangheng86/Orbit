@@ -453,6 +453,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
     let rows = RankingTable()
     let scroll = NSScrollView()
     let upButton = RankPanel.actionButton("chevron.left","返回上一级 (⌘↑)")
+    let askButton = NSButton(title:"询问 AI",target:nil,action:nil)
     let folderButton = RankPanel.actionButton("folder","在 Finder 中打开当前目录")
     let heading = NSTextField(labelWithString:"")
     let total = NSTextField(labelWithString:"")
@@ -507,6 +508,11 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         scroll.documentView = rows
         upButton.target = self
         upButton.action = #selector(returnToParent)
+        askButton.target = map
+        askButton.action = #selector(MapView.askOrbit)
+        askButton.image = NSImage(systemSymbolName:"sparkles",accessibilityDescription:nil)
+        askButton.imagePosition = .imageLeading
+        askButton.toolTip = "询问所选项目或当前目录（⇧⌘I）"
         folderButton.target = self
         folderButton.action = #selector(openDirectory)
         if !CommandLine.arguments.contains("--check"),
@@ -529,7 +535,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         selectAllBox.controlSize = .small
         selectAllBox.allowsMixedState = true
         selectAllBox.setAccessibilityLabel("全选当前列表")
-        for v:NSView in [upButton,heading,total,folderButton,map.rankingControl,summary,selectAllBox,timeMenu,scroll,empty] {addSubview(v)}
+        for v:NSView in [upButton,heading,total,folderButton,askButton,map.rankingControl,summary,selectAllBox,timeMenu,scroll,empty] {addSubview(v)}
         addSelection.controlSize = .small
         addSelection.bezelStyle = .rounded
         addSelection.target = self
@@ -620,7 +626,8 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         heading.frame = R(x:grid.text-2,y:compact ? 18 : 17,width:grid.nameWidth+4,height:28)
         total.frame = R(x:grid.amount-grid.valueWidth-2,y:20,width:grid.valueWidth+4,height:22)
         folderButton.frame = R(x:grid.action-15,y:13,width:30,height:32)
-        map?.rankingControl.frame = R(x:grid.margin,y:53,width:w-2*grid.margin,height:30)
+        askButton.frame = R(x:w-grid.margin-86,y:53,width:86,height:30)
+        map?.rankingControl.frame = R(x:grid.margin,y:53,width:askButton.frame.minX-grid.margin-10,height:30)
         timeMenu.frame = R(x:w-grid.margin-87,y:87,width:90,height:23)
         addSelection.frame = timeMenu.frame
         selectAllBox.frame = R(x:grid.icon-9,y:87,width:19,height:22)

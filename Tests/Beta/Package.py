@@ -9,7 +9,7 @@ app = pathlib.Path(sys.argv[1]).resolve()
 bridge = app / "Contents/MacOS/orbit-cli"
 subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
 version = subprocess.check_output([bridge, "--version"], text=True).strip()
-assert version == "Orbit 2.0.0-beta.7"
+assert version == "Orbit 2.0.0-beta.8"
 requests = [
     ("tools/list", {}),
     ("initialize", {"protocolVersion": "2025-11-25"}),

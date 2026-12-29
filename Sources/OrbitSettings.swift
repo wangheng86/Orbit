@@ -89,10 +89,10 @@ final class StackPage: NSStackView {
 
 @MainActor
 final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-  static let pages = ["通用", "外观", "扫描", "AI 连接", "协作权限", "隐私与安全", "清理", "开发者", "关于与诊断"]
+  static let pages = ["通用", "外观", "扫描", "AI 连接", "协作权限", "隐私与安全", "清理", "开发者", "关于与诊断", "提示词模板"]
   let symbols = [
     "gearshape", "paintpalette", "externaldrive", "sparkles", "arrow.left.arrow.right",
-    "hand.raised", "trash", "terminal", "info.circle",
+    "hand.raised", "trash", "terminal", "info.circle", "text.quote",
   ]
   let window = NSWindow(
     contentRect: R(x: 0, y: 0, width: 760, height: 550),
@@ -101,7 +101,8 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   let page = StackPage(510)
   let scroll = NSScrollView()
   unowned let w: Workspace
-  static let order = [3, 0, 1, 2, 4, 5, 6, 7, 8]
+  static let order = [0, 1, 2, 6, 3, 9, 4, 5, 7, 8]
+  lazy var templateEditor = TemplateEditor(w.preferences)
   var selected = 3
   var expandChoices = false
   var verified: Provider?
@@ -184,7 +185,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   }
   func windowDidBecomeKey(_ notification: Notification) { refreshIfVisible() }
   func refreshIfVisible() {
-    guard window.isVisible, !promptOpen, window.attachedSheet == nil else { return }
+    guard selected != 9, window.isVisible, !promptOpen, window.attachedSheet == nil else { return }
     render()
   }
   func confirm(_ title: String, _ detail: String, _ action: @escaping () -> Void) {
@@ -348,8 +349,9 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
       p.divider()
       p.note("筛选视图中的文件夹包含未显示的内容。清理前请核对完整目录。AI 无法勾选、确认或执行这些操作。")
     case 7: developer()
+    case 9: templateEditor.install(p)
     default:
-      p.title("Orbit 2.0 Beta 1")
+      p.title("Orbit 2.0 Beta 8")
       p.note("Apple Silicon · macOS 26 及以上\n诊断记录仅保留在内存中，最多 100 条，不记录问题、文件名或完整路径。")
       p.row(
         "最近活动", p.button("刷新") { [unowned self] in render() },
@@ -370,7 +372,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
               "OrbitAppearance", "OrbitChartTheme", "OrbitRankWidth", "OrbitTimeMetric",
               "OrbitOpenAtStart", "OrbitFileMode", "OrbitFocus", "OrbitEnabled", "OrbitMCP",
               ChatTools.webKey, ChatTools.scanKey, "OrbitToolConsent", "OrbitNativeToolConsent",
-              "OrbitChatWeb",
+              PromptTemplate.key, "OrbitChatWeb",
               "OrbitChatConsent", "OrbitManualReferences", "OrbitChatNames", "OrbitChatPaths",
               "OrbitSuggest", "OrbitAllowNames", "OrbitFollow", "OrbitShow", "OrbitMarks",
               "scanProtectedLocations",

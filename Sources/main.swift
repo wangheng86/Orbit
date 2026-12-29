@@ -34,7 +34,7 @@ func symbol(_ name:String,_ x:Double,_ y:Double,_ size:Double,_ color:C) {
     img.draw(at:P(x:x-img.size.width/2,y:y-img.size.height/2),from:.zero,operation:.sourceOver,fraction:1)
 }
 
-final class MapView:NSView, NSToolbarDelegate {
+final class MapView:NSView, NSToolbarDelegate, NSMenuDelegate {
     override var isFlipped:Bool { true }
     override var acceptsFirstResponder:Bool { true }
     lazy var workspace = Workspace(self)
@@ -43,7 +43,6 @@ final class MapView:NSView, NSToolbarDelegate {
     var agentBadge:NSButton {footer.agentBadge}
     @objc func sharingSettings(){workspace.settings.show(5)}
     @objc func returnFromDemo(){workspace.sharing.restorePresentation()}
-    private let askID = NSToolbarItem.Identifier("Orbit.Ask")
     var history = NavigationHistory()
     var root = Node("Orbit",[]) {
         didSet {
@@ -161,6 +160,7 @@ final class MapView:NSView, NSToolbarDelegate {
         recent.sync()
         welcome.isHidden = source != nil
         modes.isEnabled = !scanning
+        panel.askButton.isEnabled = source != nil && !scanning
         back.isEnabled = current.parent != nil
         reloadButton.isEnabled = source != nil && !scanning
         openButton.label = scanning ? "取消扫描" : "选择文件夹"
@@ -206,24 +206,56 @@ final class MapView:NSView, NSToolbarDelegate {
         return control
     }()
     private let modeID = NSToolbarItem.Identifier("Orbit.Scope")
-    private let helpID = NSToolbarItem.Identifier("Orbit.Info")
     func toolbarDefaultItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier] {
-        if source == nil {return [.flexibleSpace,modeID,helpID,.space,openButton.itemIdentifier]}
-        let items = toolbarAllowedItemIdentifiers(toolbar)
-        return route.count > 1 ? items : Array(items.dropFirst())
+        if source == nil {return [.flexibleSpace,modeID,.space,openButton.itemIdentifier]}
+        let items = [pathID,.flexibleSpace,reloadButton.itemIdentifier,.space,openButton.itemIdentifier,.space,toggle.itemIdentifier]
+        return route.count > 1 ? [back.itemIdentifier]+items : items
     }
     func toolbarAllowedItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier] {
-        [back.itemIdentifier,pathID,.flexibleSpace,modeID,helpID,askID,.space,reloadButton.itemIdentifier,openButton.itemIdentifier,.space,toggle.itemIdentifier]
+        [back.itemIdentifier,pathID,.flexibleSpace,modeID,reloadButton.itemIdentifier,openButton.itemIdentifier,.space,toggle.itemIdentifier]
     }
     private func showResultTools() {
         guard let bar = window?.toolbar, !bar.items.contains(where:{$0.itemIdentifier == pathID}) else {return}
+        for index in bar.items.indices.reversed() where bar.items[index].itemIdentifier == modeID || bar.items[index].itemIdentifier == .space {
+            bar.removeItem(at:index)
+        }
         bar.insertItem(withItemIdentifier:pathID,at:0)
         if let index = bar.items.firstIndex(where:{$0.itemIdentifier == openButton.itemIdentifier}) {
             bar.insertItem(withItemIdentifier:reloadButton.itemIdentifier,at:index)
+            bar.insertItem(withItemIdentifier:.space,at:index+1)
         }
-        if let i = bar.items.firstIndex(where:{$0.itemIdentifier == helpID}) {bar.insertItem(withItemIdentifier:askID,at:i+1)}
-        bar.insertItem(withItemIdentifier:.space,at:bar.items.count)
-        bar.insertItem(withItemIdentifier:toggle.itemIdentifier,at:bar.items.count)
+        for id in [NSToolbarItem.Identifier.space,toggle.itemIdentifier] {
+            bar.insertItem(withItemIdentifier:id,at:bar.items.count)
+        }
+    }
+    func menuNeedsUpdate(_ menu:NSMenu) {
+        menu.removeAllItems()
+        menu.autoenablesItems = false
+        func add(_ label:String,_ action:Selector)->NSMenuItem {
+            let option = menu.addItem(withTitle:label,action:action,keyEquivalent:"")
+            option.target = self
+            return option
+        }
+        _ = add(scanning ? "取消扫描" : "选择文件夹…",#selector(choose))
+        add("扫描启动数据卷",#selector(scanVolume)).isEnabled = !scanning
+        menu.addItem(.separator())
+        if source != nil {
+            menu.addItem(.sectionHeader(title:"下次扫描范围"))
+            for (i,label) in ["受限扫描","完整扫描"].enumerated() {
+                let option = add(label,#selector(selectFromMenu(_:)))
+                option.tag = i
+                option.state = modes.selectedSegment == i ? .on:.off
+                option.isEnabled = !scanning
+                option.toolTip = modes.toolTip(forSegment:i)
+            }
+            menu.addItem(.separator())
+        }
+        _ = add("扫描设置与权限…",#selector(permissions))
+    }
+    @objc private func selectFromMenu(_ item:NSMenuItem) {
+        guard !scanning else {return}
+        modes.selectedSegment = item.tag
+        selectScanScope()
     }
     func toolbar(_ toolbar:NSToolbar,itemForItemIdentifier id:NSToolbarItem.Identifier,willBeInsertedIntoToolbar flag:Bool)->NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier:id)
@@ -255,10 +287,8 @@ final class MapView:NSView, NSToolbarDelegate {
             return reloadButton
         } else if id == openButton.itemIdentifier {
             let menu = NSMenu()
-            for (title,action) in [("选择文件夹…",#selector(choose)),("扫描启动数据卷",#selector(scanVolume))] {
-                let option = menu.addItem(withTitle:title,action:action,keyEquivalent:"")
-                option.target = self
-            }
+            menu.delegate = self
+            menuNeedsUpdate(menu)
             openButton.menu = menu
             openButton.target = self
             openButton.action = #selector(choose)
@@ -274,18 +304,6 @@ final class MapView:NSView, NSToolbarDelegate {
         } else if id == modeID {
             item.label = "扫描范围"
             item.view = modes
-        } else if id == askID {
-            item.label = "询问 AI"
-            item.toolTip = "询问 AI（⇧⌘I）"
-            item.image = NSImage(systemSymbolName:"sparkles",accessibilityDescription:item.label)
-            item.target = self
-            item.action = #selector(askOrbit)
-        } else if id == helpID {
-            item.label = "权限说明"
-            item.toolTip = "扫描范围与磁盘访问权限"
-            item.image = NSImage(systemSymbolName:"info.circle",accessibilityDescription:item.label)
-            item.target = self
-            item.action = #selector(permissions)
         } else {return nil}
         return item
     }
