@@ -76,11 +76,21 @@ extension MapView {
     override func menu(for event:NSEvent)->NSMenu? {
         guard let n = sectorAt(point(event)),n.groupStart == nil else {return nil}
         inspector.dismiss()
-        return panel.actions(for:n)
+        return panel.actions(for:n,origin:event.locationInWindow)
     }
 }
 
 extension RankPanel {
+    func isPending(_ node:Node)->Bool {
+        guard let scope = map?.recentScope,!pending.entries.isEmpty else {return pending.contains(node)}
+        guard node.groupStart == nil,!node.summaryRow else {return false}
+        // A filtered node belongs to a different tree. Compare the full route
+        // only on file-ID matches, including names to distinguish hard links.
+        return pending.entries.contains { entry in
+            guard entry.node.entry.fileID == node.entry.fileID else {return false}
+            return entry.node.path.map(\.name) == scope.path.map(\.name)+node.path.dropFirst().map(\.name)
+        }
+    }
     func targets(_ node:Node?)->[Node] {
         guard let map,!map.scanning,!cleaning,!reviewing else {return []}
         if tally.hasItems && (node == nil || node.map(tally.contains) == true) {
@@ -93,6 +103,7 @@ extension RankPanel {
     func refreshPending() {
         guard let map else {return}
         let count = pending.entries.count
+        tray.cancelFlight()
         tray.update(count,pending.amount)
         retint()
         if reviewing {review.refresh()}
@@ -110,7 +121,15 @@ extension RankPanel {
         return true
     }
     @objc func changePending(_ item:NSMenuItem) {
-        collect(targets(item.representedObject as? Node),remove:item.tag == 1)
+        let node = item.representedObject as? Node
+        let before = Set(pending.entries.map{ObjectIdentifier($0.node)})
+        guard collect(targets(node),remove:item.tag == 1),item.tag != 1,
+              let node,let point = (item.menu as? RankActionMenu)?.originInWindow,
+              let map,!map.reduceMotion,let host = map.divider else {return}
+        let count = pending.entries.lazy.filter{!before.contains(ObjectIdentifier($0.node))}.count
+        guard count > 0 else {return}
+        host.layoutSubtreeIfNeeded()
+        tray.receive(from:host.convert(point,from:nil),in:host,node:node,count:count,color:map.color(node))
     }
     @objc func undoPending() {guard !cleaning else {return};pending.undo();refreshPending()}
     @objc func openPending() {
@@ -127,7 +146,7 @@ extension RankPanel {
     }
     func closePending() {
         guard reviewing else {return}
-        review.hold.cancel()
+        review.confirmation?.cancelSheet()
         review.selection = Tally(active:true)
         review.focus = nil
         review.isHidden = true
@@ -146,7 +165,7 @@ extension RankPanel {
         receiver?.dismiss()
         dragNodes = nodes
         let dock = host.shown ? tray.convert(tray.bounds,to:host) :
-            R(x:host.bounds.maxX-host.actualWidth+2,y:14,width:host.actualWidth-28,height:40)
+            R(x:host.bounds.maxX-host.actualWidth+2,y:11,width:host.actualWidth-28,height:48)
         let target = PendingReceiver(frame:dock)
         receiver = target
         host.addSubview(target)
@@ -337,23 +356,64 @@ final class PendingReceiver:NSView {
 final class PendingTray:NSButton {
     weak var panel:RankPanel?
     static let typeID = NSPasteboard.PasteboardType("local.orbit.pending")
+    private let line = NSBox()
+    private(set) var flight:PendingFlight?
+    func cancelFlight() {
+        flight?.removeFromSuperview()
+        flight = nil
+    }
+    func receive(from start:P,in host:OrbitSplit,node:Node,count:Int,color:C) {
+        cancelFlight()
+        let destination = symbol.convert(P(x:symbol.bounds.midX,y:symbol.bounds.midY),to:host)
+        let flying = PendingFlight(frame:R(x:0,y:0,width:68,height:56))
+        flight = flying
+        host.addSubview(flying)
+        flying.fly(from:start,to:destination,folder:node.folder,count:count,color:color) { [weak self,weak flying] in
+            guard let self,self.flight === flying else {return}
+            self.flight = nil
+            if self.panel?.pending.entries.isEmpty == false {self.symbol.addSymbolEffect(.bounce)}
+        }
+    }
+    private let symbol = NSImageView()
+    private let heading = NSTextField(labelWithString:"待清理")
+    private let detail = NSTextField(labelWithString:"")
+    private let arrow = NSImageView()
     func setup(_ panel:RankPanel) {
         self.panel = panel
         target = panel
         action = #selector(RankPanel.openPending)
-        bezelStyle = .rounded
-        controlSize = .large
-        imagePosition = .imageLeading
-        font = .systemFont(ofSize:13,weight:.medium)
+        isBordered = false
+        title = ""
+        line.boxType = .separator
+        heading.font = .systemFont(ofSize:14,weight:.medium)
+        detail.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
+        detail.alignment = .right
+        detail.textColor = .secondaryLabelColor
+        detail.lineBreakMode = .byTruncatingTail
+        arrow.image = NSImage(systemSymbolName:"chevron.right",accessibilityDescription:nil)
+        arrow.contentTintColor = .tertiaryLabelColor
+        symbol.imageScaling = .scaleProportionallyUpOrDown
+        for v:NSView in [line,symbol,heading,detail,arrow] {addSubview(v)}
         update(0,0)
+    }
+    override var isFlipped:Bool {true}
+    override func hitTest(_ point:P)->NSView? {super.hitTest(point) == nil ? nil : self}
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        line.frame = R(x:0,y:0,width:w,height:1)
+        symbol.frame = R(x:3,y:16,width:20,height:20)
+        heading.frame = R(x:30,y:16,width:59,height:21)
+        detail.frame = R(x:90,y:18,width:max(0,w-115),height:19)
+        arrow.frame = R(x:w-16,y:18,width:11,height:15)
     }
     func update(_ count:Int,_ size:Int) {
         let theme = panel?.map?.colors.theme ?? .standard
-        let color = count == 0 ? C.secondaryLabelColor : theme.branch(theme.hues[0]).color
-        image = NSImage(systemSymbolName:count == 0 ? "shippingbox" : "shippingbox.fill",accessibilityDescription:nil)?
-            .withSymbolConfiguration(.init(paletteColors:[color]))
-        title = count == 0 ? " 待清理" : " 待清理   \(count) 项 · "+bytes(size)
-        toolTip = "拖入文件或文件夹，也可选中后按 ⌘⌫。加入列表不会修改文件。"
+        symbol.contentTintColor = count == 0 ? .secondaryLabelColor : panel?.map?.resolved(theme.branch(theme.hues[0]))
+        symbol.image = NSImage(systemSymbolName:count == 0 ? "shippingbox" : "shippingbox.fill",accessibilityDescription:nil)
+        detail.stringValue = count == 0 ? "拖到这里" : "\(count) 项 · "+bytes(size)
+        setAccessibilityLabel("待清理，"+detail.stringValue)
+        toolTip = "拖入文件或文件夹，也可选中后按 ⌘⌫。点击查看待清理列表。"
     }
 }
 
@@ -379,55 +439,6 @@ extension MapView:NSDraggingSource {
     }
 }
 
-final class CleanupHold:NSButton {
-    var timer:Timer?
-    var started:TimeInterval = 0
-    var permanent = false
-    let progress = NSProgressIndicator()
-    var completed:(()->Void)?
-    override func mouseDown(with event:NSEvent) {
-        guard isEnabled else {return}
-        cancel()
-        started = ProcessInfo.processInfo.systemUptime
-        highlight(true)
-        progress.isHidden = false
-        title = "松开取消"
-        let tick = Timer(timeInterval:1/60,repeats:true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else {return}
-                guard let window = self.window,window.isKeyWindow,window.attachedSheet == nil,
-                      !self.isHiddenOrHasHiddenAncestor,NSEvent.pressedMouseButtons & 1 != 0,
-                      self.bounds.contains(self.convert(window.mouseLocationOutsideOfEventStream,from:nil))
-                else {self.cancel();return}
-                self.advance(ProcessInfo.processInfo.systemUptime)
-            }
-        }
-        timer = tick
-        RunLoop.main.add(tick,forMode:.common)
-    }
-    func advance(_ now:TimeInterval) {
-        guard timer != nil else {return}
-        let fraction = (now-started)/(permanent ? 2 : 1.2)
-        progress.doubleValue = fraction
-        if fraction >= 1 {
-            cancel()
-            completed?()
-        }
-    }
-    override func mouseDragged(with event:NSEvent) {
-        if !bounds.contains(convert(event.locationInWindow,from:nil)) {cancel()}
-    }
-    override func mouseUp(with event:NSEvent) {cancel()}
-    func cancel() {
-        timer?.invalidate()
-        timer = nil
-        highlight(false)
-        progress.doubleValue = 0
-        progress.isHidden = true
-        title = permanent ? "按住 2 秒永久删除" : "按住 1.2 秒移入废纸篓"
-    }
-}
-
 final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
     weak var panel:RankPanel?
     let table = NSTableView()
@@ -440,7 +451,9 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
     let caption = NSTextField(labelWithString:"")
     let empty = NSTextField(labelWithString:"在排行或旭日图上右键加入项目\n也可以拖到「待清理」或按 ⌘⌫")
     let note = NSTextField(labelWithString:"")
-    let hold = CleanupHold()
+    let trash = NSButton(title:"移入废纸篓…",target:nil,action:nil)
+    private(set) var confirmation:CleanupConfirmation?
+    private(set) var checkedActions:[Bool] = []
     let alternate = NSButton(title:"永久删除…",target:nil,action:nil)
     var selection = Tally(active:true)
     var focus:Tally?
@@ -456,7 +469,7 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         clear.target = self
         clear.action = #selector(clearAll)
         alternate.target = self
-        alternate.action = #selector(switchMode)
+        alternate.action = #selector(ask(_:))
         for b in [clear,alternate] {
             b.isBordered = false
             b.font = .systemFont(ofSize:13)
@@ -489,17 +502,14 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        hold.bezelStyle = .rounded
-        hold.target = self
-        hold.action = #selector(keyConfirm)
-        hold.setAccessibilityHelp("按住确认，提前松开取消。键盘操作会再次询问。")
-        hold.controlSize = .large
-        hold.bezelColor = .controlAccentColor
-        hold.progress.isIndeterminate = false
-        hold.progress.maxValue = 1
-        hold.progress.controlSize = .small
-        hold.completed = { [weak self] in self?.execute() }
-        for v:NSView in [previous,heading,clear,packageIcon,amount,caption,scroll,empty,note,hold,hold.progress,alternate] {addSubview(v)}
+        trash.target = self
+        trash.action = #selector(ask(_:))
+        trash.bezelStyle = .rounded
+        trash.controlSize = .large
+        trash.image = NSImage(systemSymbolName:"trash",accessibilityDescription:nil)
+        trash.imagePosition = .imageLeading
+        alternate.contentTintColor = .systemRed
+        for v:NSView in [previous,heading,clear,packageIcon,amount,caption,scroll,empty,note,trash,alternate] {addSubview(v)}
     }
     override func draw(_ dirtyRect:NSRect) {
         panelSurface.setFill()
@@ -529,8 +539,7 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         table.sizeLastColumnToFit()
         empty.frame = R(x:8,y:scroll.frame.midY-25,width:w-16,height:58)
         note.frame = R(x:5,y:h-111,width:w-10,height:19)
-        hold.frame = R(x:16,y:h-87,width:w-32,height:40)
-        hold.progress.frame = R(x:30,y:h-48,width:w-60,height:7)
+        trash.frame = R(x:16,y:h-87,width:w-32,height:40)
         alternate.frame = R(x:10,y:h-38,width:w-20,height:27)
     }
     func refresh() {
@@ -558,47 +567,36 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         packageIcon.image = NSImage(systemSymbolName:count == 0 ? "shippingbox" : "shippingbox.fill",accessibilityDescription:"待清理")
         clear.isEnabled = count>0
         empty.isHidden = count>0
-        hold.isEnabled = !items.isEmpty && !panel.cleaning && panel.map?.scanning == false
-        alternate.isEnabled = hold.isEnabled
-        hold.permanent = false
-        updateMode()
+        trash.isEnabled = !items.isEmpty && !panel.cleaning && panel.map?.scanning == false
+        alternate.isEnabled = trash.isEnabled
+        note.stringValue = items.isEmpty ? "勾选要处理的项目" : "下一步将核对所选项目并长按确认"
         table.deselectAll(nil)
         table.reloadData()
         panel.map?.updateAgeSummary()
         panel.map?.needsDisplay = true
     }
-    func updateMode() {
-        hold.cancel()
-        hold.bezelColor = hold.permanent ? .systemRed : .controlAccentColor
-        alternate.title = hold.permanent ? "取消" : "永久删除…"
-        alternate.contentTintColor = hold.permanent ? .controlAccentColor : .systemRed
-        note.textColor = hold.permanent ? .systemRed : .secondaryLabelColor
-        let count = selection.rows.count
-        note.stringValue = count == 0 ? "勾选要处理的项目" : hold.permanent ?
-            "永久删除 \(count) 项，包含文件夹全部内容，无法撤销" :
-            "将 \(count) 项整体移入废纸篓，提前松开可取消"
-    }
-    @objc func keyConfirm() {
-        guard let window,hold.isEnabled,let panel else {return}
-        let alert = NSAlert()
-        let permanent = hold.permanent
-        let chosen = panel.pending.checked.map(ObjectIdentifier.init)
-        let verb = permanent ? "永久删除" : "移入废纸篓"
-        alert.messageText = "确认将勾选的 \(chosen.count) 项"+verb+"？"
-        alert.informativeText = "合计占用 "+bytes(selection.amount)+"，包含所选文件夹全部内容。"+(permanent ? "永久删除无法撤销。" : "")
-        alert.addButton(withTitle:"取消")
-        alert.addButton(withTitle:verb).hasDestructiveAction = true
-        alert.beginSheetModal(for:window) { [weak self] result in
-            guard let self,result == .alertSecondButtonReturn,permanent == self.hold.permanent,
-                  chosen == panel.pending.checked.map(ObjectIdentifier.init) else {return}
-            self.execute()
+    @objc func ask(_ sender:NSButton) {
+        guard let window,window.attachedSheet == nil,confirmation == nil,
+              let panel,panel.reviewing,!panel.cleaning,let map = panel.map,!map.scanning,
+              sender.isEnabled,sender === trash || sender === alternate else {return}
+        let chosen = panel.pending.checked
+        guard !chosen.isEmpty else {return}
+        let permanent = sender === alternate
+        let sheet = CleanupConfirmation(permanent:permanent,items:chosen,amount:selection.amount)
+        confirmation = sheet
+        window.beginSheet(sheet) { [weak self] result in
+            guard let self,self.confirmation === sheet else {return}
+            self.confirmation = nil
+            sheet.hold.reset()
+            guard result == .OK,sheet.confirmed,panel.reviewing else {return}
+            // AppKit may still be detaching the confirmation sheet here.
+            DispatchQueue.main.async {
+                guard panel.pending.checked.elementsEqual(chosen,by:{$0 === $1}) else {return}
+                self.execute(permanent:permanent,chosen:chosen)
+            }
         }
     }
-    @objc func switchMode() {hold.permanent.toggle();updateMode()}
-    @objc func back() {
-        if hold.permanent || hold.timer != nil {hold.permanent = false;updateMode()}
-        else {panel?.closePending()}
-    }
+    @objc func back() {panel?.closePending()}
     @objc func clearAll() {
         guard let panel else {return}
         panel.pending.change(panel.pending.entries.map(\.node),remove:true)
@@ -690,17 +688,18 @@ final class PendingRow:NSView {
 extension PendingReview {
     // The only UI route to a filesystem mutation. The sheet freezes the reviewed
     // selection while a background worker walks immutable scan records.
-    func execute() {
-        guard !CommandLine.arguments.contains("--check"),let panel,panel.reviewing,
-              !panel.cleaning,let map = panel.map,!map.scanning,map.recentScope == nil,
-              let source = map.source,let window,window.attachedSheet == nil,hold.isEnabled else {return}
-        let chosen = panel.pending.checked
-        guard !chosen.isEmpty else {return}
-        let permanent = hold.permanent
+    private func execute(permanent:Bool,chosen:[Node]) {
+        guard let panel,panel.reviewing,!panel.cleaning,let map = panel.map,!map.scanning,
+              map.recentScope == nil,let source = map.source,let window,window.attachedSheet == nil,
+              confirmation == nil,trash.isEnabled else {return}
+        if CommandLine.arguments.contains("--check") {
+            checkedActions.append(permanent)
+            return
+        }
         let root = map.root
         panel.cleaning = true
-        hold.cancel()
-        hold.isEnabled = false
+        trash.isEnabled = false
+        alternate.isEnabled = false
         let sheet = NSPanel(contentRect:R(x:0,y:0,width:360,height:106),styleMask:[.titled],backing:.buffered,defer:false)
         let message = NSTextField(labelWithString:permanent ? "正在核对并永久删除…" : "正在核对并移入废纸篓…")
         message.frame = R(x:24,y:59,width:312,height:23)
@@ -742,5 +741,71 @@ extension PendingReview {
                 if !success.isEmpty || permanent {map.start(source,afterCleanup:true)}
             }
         }
+    }
+}
+
+// A non-interactive overlay for the menu gesture. The list changes immediately,
+// so leaving this view or disabling animation never delays a queued operation.
+final class PendingFlight:NSView {
+    private let image = NSImageView()
+    private let badge = NSTextField(labelWithString:"")
+    private var timer:Timer?
+    override func hitTest(_ point:P)->NSView? {nil}
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if superview == nil {timer?.invalidate();timer = nil}
+    }
+    func fly(from start:P,to end:P,folder:Bool,count:Int,color:C,completion:@escaping ()->Void) {
+        wantsLayer = true
+        layer?.shadowOpacity = 0.2
+        layer?.shadowRadius = 3
+        layer?.shadowOffset = CGSize(width:0,height:-1)
+        let glyph = count > 1 ? "doc.on.doc.fill" : folder ? "folder.fill" : "doc.fill"
+        image.image = NSImage(systemSymbolName:glyph,accessibilityDescription:nil)
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.contentTintColor = color
+        addSubview(image)
+        if count > 1 {
+            badge.stringValue = count > 99 ? "99+" : String(count)
+            badge.font = .monospacedDigitSystemFont(ofSize:11,weight:.semibold)
+            badge.alignment = .center
+            badge.textColor = .white
+            badge.wantsLayer = true
+            badge.layer?.backgroundColor = C.systemBlue.cgColor
+            badge.layer?.cornerRadius = 9
+            badge.layer?.masksToBounds = true
+            badge.frame = R(x:37,y:34,width:count < 10 ? 18 : 30,height:18)
+            addSubview(badge)
+        }
+        let distance = hypot(end.x-start.x,end.y-start.y)
+        let duration = min(0.52,0.32+distance/3500)
+        let direction:CGFloat = start.x > end.x-60 ? -1 : 1
+        let bend = min(72,distance*0.21)
+        let began = CACurrentMediaTime()
+        func position(_ view:PendingFlight,_ t:Double) {
+            let p = t*t*(3-2*t)
+            let arc = 4*p*(1-p)
+            let x = start.x+(end.x-start.x)*p+direction*bend*arc
+            let y = start.y+(end.y-start.y)*p+min(26,bend)*arc
+            view.setFrameOrigin(P(x:x-34,y:y-28))
+            let size = 18+13*arc-5*p
+            view.image.frame = R(x:34-size/2,y:28-size/2,width:size,height:size)
+            view.alphaValue = min(1,(1-t)*6)
+            view.badge.alphaValue = min(1,(1-t)*3)
+        }
+        position(self,0)
+        let tick = Timer(timeInterval:1/120,repeats:true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else {timer.invalidate();return}
+                let t = min(1,(CACurrentMediaTime()-began)/duration)
+                position(self,t)
+                if t == 1 {
+                    self.removeFromSuperview()
+                    completion()
+                }
+            }
+        }
+        timer = tick
+        RunLoop.main.add(tick,forMode:.common)
     }
 }

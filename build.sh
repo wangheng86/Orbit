@@ -18,8 +18,8 @@ cat > Orbit.app/Contents/Info.plist <<'PLIST'
 <key>CFBundleName</key><string>Orbit</string>
 <key>CFBundleIconFile</key><string>Orbit.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>27</string>
-<key>CFBundleShortVersionString</key><string>0.14.0</string>
+<key>CFBundleVersion</key><string>28</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

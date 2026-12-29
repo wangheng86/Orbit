@@ -71,7 +71,6 @@ final class OrbitWindow:NSWindow {
     override func resignKey() {
         swipe.reset()
         commandRows = nil
-        map?.panel.review.hold.cancel()
         map?.optionHeld = false
         map?.inspector.dismiss()
         _ = map?.divider?.grip.cancelDrag()

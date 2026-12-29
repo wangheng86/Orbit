@@ -1252,7 +1252,17 @@ if CommandLine.arguments.contains("--check") {
         expect(ranking.validateMenuItem(command))
         ranking.changePending(command)
         expect(ranking.pending.amount == expected && ranking.pending.entries.count == last+1)
+        let marked = table.view(atColumn:0,row:0,makeIfNecessary:true) as! RankCell
+        expect(!marked.pendingLabel.isHidden)
+        expect((ranking.tray.flight == nil) == view.reduceMotion)
+        if !view.reduceMotion {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.19))
+            capture("menu-flight")
+            RunLoop.current.run(until:Date().addingTimeInterval(0.37))
+            expect(ranking.tray.flight == nil)
+        }
         ranking.undoPending()
+        expect(marked.pendingLabel.isHidden)
         expect(ranking.pending.entries.isEmpty)
         expect(!ranking.addSelection.isHidden && ranking.timeMenu.isHidden)
         ranking.addSelection.performClick(nil)
@@ -1318,30 +1328,75 @@ if CommandLine.arguments.contains("--check") {
         NSApp.appearance = NSAppearance(named:.darkAqua)
         capture("review-dark")
         NSApp.appearance = oldAppearance
-        let hold = review.hold
-        // --check scans the working directory. Never invoke the production handler.
-        let originalCompletion = hold.completed
-        originalCompletion?()
-        expect(!ranking.cleaning && ranking.pending.amount == expected)
-        var callbacks:[Bool] = []
-        hold.completed = {callbacks.append(hold.permanent)}
-        defer {hold.completed = originalCompletion}
-        hold.mouseDown(with:selectEvent(.leftMouseDown,0))
-        hold.advance(hold.started+0.6)
-        expect(hold.progress.doubleValue > 0 && hold.timer != nil)
-        hold.mouseUp(with:selectEvent(.leftMouseUp,0))
-        expect(hold.timer == nil && hold.progress.isHidden)
-        for permanent in [false,true] {
-            if permanent {review.switchMode()}
-            hold.mouseDown(with:selectEvent(.leftMouseDown,0))
-            hold.advance(hold.started+1.3)
-            expect((hold.timer != nil) == permanent)
-            hold.advance(hold.started+2.1)
-            expect(hold.timer == nil && callbacks == (permanent ? [false,true] : [false]))
-            expect(ranking.pending.amount == expected)
+        // The sheet exercises real input states, but --check blocks mutations
+        // both at the UI boundary and inside CleanupTarget.apply.
+        func settleSheet() {
+            let until = Date().addingTimeInterval(2)
+            while review.confirmation != nil && Date() < until {
+                RunLoop.current.run(until:Date().addingTimeInterval(0.02))
+            }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.04))
+            expect(review.confirmation == nil && !ranking.cleaning && ranking.pending.amount == expected)
         }
+        func captureSheet(_ sheet:CleanupConfirmation,_ name:String) {
+            guard let dir = ProcessInfo.processInfo.environment["ORBIT_CHECK_PREVIEW"],let content = sheet.contentView else {return}
+            content.layoutSubtreeIfNeeded()
+            content.wantsLayer = true
+            content.layer?.backgroundColor = C.windowBackgroundColor.cgColor
+            let snap = content.bitmapImageRepForCachingDisplay(in:content.bounds)!
+            content.cacheDisplay(in:content.bounds,to:snap)
+            try? snap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:dir).appendingPathComponent(name+".png"))
+        }
+        for permanent in [false,true] {
+            let button = permanent ? review.alternate : review.trash
+            button.performClick(nil)
+            guard let first = review.confirmation else {expect(false);exit(1)}
+            expect(first.hold.permanent == permanent && !first.confirmed)
+            first.cancelOperation(nil)
+            settleSheet()
+            expect(!first.confirmed && review.checkedActions == (permanent ? [false] : []))
+            button.performClick(nil)
+            guard let sheet = review.confirmation else {expect(false);exit(1)}
+            let hold = sheet.hold
+            expect(hold.bounds.width < 170 && hold.bounds.width > 120)
+            captureSheet(sheet,permanent ? "permanent-idle" : "trash-idle")
+            let down = selectEvent(.leftMouseDown,0)
+            hold.mouseDown(with:down)
+            hold.advance(hold.started+0.6)
+            expect(hold.fraction > 0 && hold.phase == .holding)
+            hold.mouseUp(with:selectEvent(.leftMouseUp,0))
+            hold.advance(hold.started+0.2)
+            expect(hold.phase == .idle && hold.fraction == 0 && !sheet.confirmed)
+            hold.mouseDown(with:down)
+            hold.advance(hold.started+0.4)
+            hold.mouseDragged(with:NSEvent.mouseEvent(with:.leftMouseDragged,location:P(x:-2,y:-2),modifierFlags:[],timestamp:0,windowNumber:sheet.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!)
+            expect(hold.phase != .holding && !sheet.confirmed)
+            hold.mouseDown(with:down)
+            expect(hold.fraction == 0)
+            hold.advance(hold.started+0.3)
+            sheet.resignKey()
+            expect(hold.phase == .idle && !sheet.confirmed)
+            let space = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:sheet.windowNumber,context:nil,characters:" ",charactersIgnoringModifiers:" ",isARepeat:false,keyCode:49)!
+            hold.keyDown(with:space)
+            expect(hold.phase == .holding)
+            hold.keyUp(with:space)
+            expect(!sheet.confirmed && hold.phase != .holding)
+            hold.mouseDown(with:down)
+            hold.advance(hold.started+hold.duration*0.53)
+            expect(abs(hold.fraction-0.53)<0.001)
+            captureSheet(sheet,permanent ? "permanent" : "trash")
+            hold.advance(hold.started+hold.duration-0.01)
+            expect(!sheet.confirmed && hold.phase == .holding)
+            hold.advance(hold.started+hold.duration+0.01)
+            expect(hold.phase == .confirmed && !sheet.confirmed)
+            hold.advance(hold.started+0.17)
+            expect(sheet.confirmed)
+            settleSheet()
+            expect(review.checkedActions == (permanent ? [false,true] : [false]))
+        }
+        print("两种操作先弹窗、Esc、短按、滑出、失焦、空格、重新计时和长按确认通过")
         review.clearAll()
-        expect(ranking.pending.entries.isEmpty && !hold.isEnabled)
+        expect(ranking.pending.entries.isEmpty && !review.trash.isEnabled && !review.alternate.isEnabled)
         ranking.undoPending()
         expect(ranking.pending.amount == expected)
         ranking.closePending()
@@ -1477,6 +1532,13 @@ if CommandLine.arguments.contains("--check") {
         view.mouseDown(with:event(.leftMouseDown,p))
         view.mouseUp(with:event(.leftMouseUp,p))
     }
+    let chartMenu = view.menu(for:event(.rightMouseDown,p))!
+    let addToPending = chartMenu.items.first{$0.action == #selector(RankPanel.changePending(_:))}!
+    ranking.changePending(addToPending)
+    expect(ranking.pending.contains(s.node) && (ranking.tray.flight == nil) == view.reduceMotion)
+    ranking.undoPending()
+    expect(ranking.tray.flight == nil && ranking.pending.entries.isEmpty)
+    print("排行及旭日图右键加入、动画回收、待清理标记和撤销通过")
     expect(view.rowCount == view.root.children.count)
     expect((0..<min(100,view.rowCount)).allSatisfy{view.rankedNode($0) === view.root.children[$0]})
     view.rankingControl.selectedSegment = 1

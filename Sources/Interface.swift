@@ -80,7 +80,8 @@ final class RankingTable:NSTableView {
         panel?.map?.inspector.dismiss()
         let index = row(at:convert(event.locationInWindow,from:nil))
         guard let panel,let node = panel.map?.rankedNode(index) else {return nil}
-        return panel.actions(for:node)
+        let origin = convert(P(x:18,y:rect(ofRow:index).minY+20),to:nil)
+        return panel.actions(for:node,origin:origin)
     }
     private var tracker:NSTrackingArea?
     override func updateTrackingAreas() {
@@ -143,6 +144,8 @@ final class RankCell:NSTableCellView {
     let name = NSTextField(labelWithString:"")
     let amount = NSTextField(labelWithString:"")
     let subtitle = NSTextField(labelWithString:"")
+    let pendingLabel = NSTextField(labelWithString:"待清理")
+    private let pendingInk = surface(0xA94D03,0xFFB761)
     let time = NSTextField(labelWithString:"")
     private var usageTask:Operation?
     private var lastUse:Date?
@@ -180,6 +183,10 @@ final class RankCell:NSTableCellView {
         amount.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
         amount.alignment = .right
         amount.textColor = .secondaryLabelColor
+        pendingLabel.font = .systemFont(ofSize:11,weight:.semibold)
+        pendingLabel.textColor = pendingInk
+        pendingLabel.isHidden = true
+        addSubview(pendingLabel)
         subtitle.font = .systemFont(ofSize:11)
         subtitle.textColor = .secondaryLabelColor
         subtitle.lineBreakMode = .byTruncatingMiddle
@@ -226,7 +233,9 @@ final class RankCell:NSTableCellView {
         arrow.frame = R(x:action-6,y:13,width:12,height:13)
         finder.frame = R(x:action-11,y:5,width:22,height:28)
         let timeWidth:CGFloat = 72
-        subtitle.frame = R(x:text-2,y:29,width:end-text-timeWidth-4,height:17)
+        let offset:CGFloat = pendingLabel.isHidden ? 0 : 44
+        pendingLabel.frame = R(x:text-2,y:29,width:43,height:17)
+        subtitle.frame = R(x:text-2+offset,y:29,width:max(1,end-text-timeWidth-4-offset),height:17)
         time.frame = R(x:end-timeWidth-2,y:29,width:timeWidth+4,height:17)
         meter.frame = R(x:text,y:bounds.height-9,width:end-text,height:3)
         fill.frame = R(x:0,y:0,width:fraction*meter.bounds.width,height:3)
@@ -268,9 +277,15 @@ final class RankCell:NSTableCellView {
         let focused = !tally.active && map.hover === node
         finder.isHidden = !focused
         finder.contentTintColor = .controlAccentColor
-        let queued = map.panel.pending.contains(node)
+        let queued = map.panel.isPending(node)
+        if pendingLabel.isHidden == queued {
+            pendingLabel.isHidden = !queued
+            needsLayout = true
+            needsDisplay = true
+            setAccessibilityLabel((queued ? "待清理，" : "")+inspectionLines.joined(separator:"，"))
+        }
         arrow.image = NSImage(systemSymbolName:queued ? "shippingbox.fill" : node.folder ? "chevron.right" : "arrow.turn.down.right",accessibilityDescription:nil)
-        arrow.contentTintColor = queued ? .controlAccentColor : .tertiaryLabelColor
+        arrow.contentTintColor = queued ? pendingInk : .tertiaryLabelColor
         arrow.isHidden = focused || (!queued && (tally.active || !hasArrow))
         let active = marked || focused || (!tally.active && node.folder && map.hover.map{node.contains($0)} == true)
         name.font = .systemFont(ofSize:13,weight:active ? .bold : .medium)
@@ -281,6 +296,9 @@ final class RankCell:NSTableCellView {
         super.draw(dirtyRect)
         let rect = bounds.insetBy(dx:0,dy:1)
         if let highlight {box(rect,highlight,8)}
+        if !pendingLabel.isHidden {
+            box(R(x:1,y:10,width:3,height:bounds.height-20),pendingInk,1.5)
+        }
         if keyboardFocus {
             NSColor.controlAccentColor.withAlphaComponent(0.6).setStroke()
             NSBezierPath(roundedRect:rect.insetBy(dx:0.5,dy:0.5),xRadius:8,yRadius:8).stroke()
@@ -313,7 +331,7 @@ final class RankCell:NSTableCellView {
         let usage = waiting ? "正在查询" : ActivityDate.exact(lastUse)
         inspectionLines = node.inspection(path:detail,total:map.current.size,usage:usage)
         time.setAccessibilityLabel((node.smallGroups ? "小文件数" : node.countsEvents ? "事件占比" : node.countsFiles ? "变动文件占比" : metric.rawValue)+" "+time.stringValue)
-        setAccessibilityLabel(inspectionLines.joined(separator:"，"))
+        setAccessibilityLabel((pendingLabel.isHidden ? "" : "待清理，")+inspectionLines.joined(separator:"，"))
         if map.inspector.visible,map.inspector.item === node,!map.inspector.onChart {map.inspector.present(self,in:map)}
     }
     func bind(_ item:Node,_ map:MapView) {
@@ -565,8 +583,8 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         sumButton.frame = R(x:timeMenu.isHidden && addSelection.isHidden ? w-grid.margin-54 : timeMenu.frame.minX-58,y:87,width:54,height:23)
         summary.frame = R(x:grid.margin-2,y:91,width:sumButton.frame.minX-grid.margin-4,height:19)
         // The native inset style contributes ten points above the first row.
-        scroll.frame = R(x:0,y:107,width:w,height:max(0,bounds.height-169))
-        tray.frame = R(x:14,y:bounds.height-53,width:w-28,height:40)
+        scroll.frame = R(x:0,y:107,width:w,height:max(0,bounds.height-165))
+        tray.frame = R(x:14,y:bounds.height-58,width:w-28,height:48)
         review.frame = bounds
         rows.sizeLastColumnToFit()
         empty.frame = R(x:6,y:156,width:w-12,height:24)
@@ -722,8 +740,6 @@ final class ScanMeter:NSView {
 final class Footer:NSView {
     let status = NSTextField(labelWithString:"")
     let meter = ScanMeter(frame:.zero)
-    let lock = NSImageView(image:NSImage(systemSymbolName:"lock",accessibilityDescription:"扫描只读")!)
-    let readOnly = NSTextField(labelWithString:"扫描只读")
     let age = NSButton(title:"超 1 年未修改",target:nil,action:nil)
     let message = NSTextField(labelWithString:"")
     private var reset:Timer?
@@ -741,29 +757,24 @@ final class Footer:NSView {
 
     func setup(_ map:MapView) {
         status.lineBreakMode = .byTruncatingTail
-        lock.contentTintColor = .secondaryLabelColor
-        for field in [status,readOnly] {
-            field.textColor = .secondaryLabelColor
-            field.font = .systemFont(ofSize:12)
-        }
+        status.textColor = .secondaryLabelColor
+        status.font = .systemFont(ofSize:12)
         age.controlSize = .small
         age.bezelStyle = .rounded
         age.setButtonType(.pushOnPushOff)
         message.font = .systemFont(ofSize:12,weight:.medium)
         message.isHidden = true
-        for v:NSView in [meter,status,lock,readOnly,age,message] {addSubview(v)}
+        for v:NSView in [meter,status,age,message] {addSubview(v)}
     }
     override func layout() {
         super.layout()
         let w = bounds.width
         let length = min(380,w*0.38)
-        meter.frame = R(x:w-length-100,y:6,width:length,height:28)
+        meter.frame = R(x:w-length-14,y:6,width:length,height:28)
         let buttonWidth = age.isHidden ? 0 : min(280,age.intrinsicContentSize.width+12)
-        age.frame = R(x:w-96-buttonWidth,y:8,width:buttonWidth,height:24)
-        status.frame = R(x:14,y:11,width:max(1,w-116-(meter.isHidden ? buttonWidth : length)),height:18)
+        age.frame = R(x:w-14-buttonWidth,y:8,width:buttonWidth,height:24)
+        status.frame = R(x:14,y:11,width:max(1,w-38-(meter.isHidden ? buttonWidth : length)),height:18)
         message.frame = status.frame
-        lock.frame = R(x:w-82,y:13,width:14,height:14)
-        readOnly.frame = R(x:w-64,y:11,width:54,height:18)
     }
 }
 

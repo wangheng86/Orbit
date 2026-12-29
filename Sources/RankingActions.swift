@@ -13,6 +13,10 @@ extension MapView {
     var realDirectory:Node {grouped ? current.parent ?? current : current}
 }
 
+final class RankActionMenu:NSMenu {
+    var originInWindow:P?
+}
+
 extension RankPanel:NSMenuItemValidation {
     static func actionButton(_ symbol:String,_ label:String)->NSButton {
         let button = NSButton(image:NSImage(systemSymbolName:symbol,accessibilityDescription:label)!,
@@ -86,8 +90,9 @@ extension RankPanel:NSMenuItemValidation {
         if item.action == #selector(returnToParent) {return map.current !== map.root}
         return targetNode(item).map{map.root.contains($0)} ?? false
     }
-    func actions(for node:Node? = nil)->NSMenu {
-        let menu = NSMenu(title:"操作")
+    func actions(for node:Node? = nil,origin:P? = nil)->NSMenu {
+        let menu = RankActionMenu(title:"操作")
+        menu.originInWindow = origin
         @discardableResult
         func add(_ title:String,_ selector:Selector,_ icon:String,_ key:String = "")->NSMenuItem {
             let item = menu.addItem(withTitle:title,action:selector,keyEquivalent:key)
@@ -109,7 +114,7 @@ extension RankPanel:NSMenuItemValidation {
             menu.addItem(.separator())
         }
         let selection = targets(node)
-        let remove = node != nil && !selection.isEmpty && selection.allSatisfy{pending.contains($0)}
+        let remove = node != nil && !selection.isEmpty && selection.allSatisfy(isPending)
         let suffix = node != nil && selection.count > 1 ? "（\(selection.count) 项）" : ""
         let whole = node?.folder == true && map?.recentScope != nil ? "（整个文件夹）" : ""
         add(remove ? "从待清理中移除"+suffix : "加入待清理"+suffix+whole,#selector(changePending(_:)),remove ? "shippingbox" : "shippingbox.fill",remove ? "" : "\u{7f}").tag = remove ? 1 : 0
