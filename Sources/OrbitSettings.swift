@@ -285,7 +285,19 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         "已授权 · " + String(w.sharing.active.count), p.button("管理授权…") { [unowned self] in show(5) })
       if let problem = w.sharing.problem { p.note(problem) }
     case 5:
-      p.title("应用内问答")
+      p.title("工具权限 · 应用内问答")
+      for (key, label) in [(ChatTools.webKey, "允许助手联网搜索"), (ChatTools.scanKey, "允许助手查询当前扫描结果")] {
+        p.toggle(label, d.bool(forKey: key)) { [unowned self] value in
+          d.set(value, forKey: key)
+          d.set(true, forKey: "OrbitToolConsent")
+          d.set(true, forKey: "OrbitChatConsent")
+          w.questions.reset(keepReferences: true)
+        }
+      }
+      p.note(
+        "助手可自主查询。搜索词会发给 Stack Exchange，可能包含问题或引用中的信息。扫描查询可返回本次扫描内其他项目。结果会发给助手，可能额外计费。不会读取正文或执行清理。")
+      p.divider()
+      p.title("问答共享范围")
       for (key, label) in [("OrbitChatNames", "附带文件和目录名称"), ("OrbitChatPaths", "附带脱敏路径和应用线索")] {
         p.toggle(label, d.bool(forKey: key)) { [unowned self] value in
           d.set(value, forKey: key)
@@ -356,6 +368,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
             for k in [
               "OrbitAppearance", "OrbitChartTheme", "OrbitRankWidth", "OrbitTimeMetric",
               "OrbitOpenAtStart", "OrbitFileMode", "OrbitFocus", "OrbitEnabled", "OrbitMCP",
+              ChatTools.webKey, ChatTools.scanKey, "OrbitToolConsent",
               "OrbitChatConsent", "OrbitManualReferences", "OrbitChatNames", "OrbitChatPaths",
               "OrbitSuggest", "OrbitAllowNames", "OrbitFollow", "OrbitShow", "OrbitMarks",
               "scanProtectedLocations",

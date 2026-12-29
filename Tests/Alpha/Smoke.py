@@ -20,6 +20,17 @@ class Echo(BaseHTTPRequestHandler):
             or body.get("model") in ["fixture", "default-model"]
         ):
             assert not body.get("tools") and "OrbitDemo" not in str(body)
+            answer = "ok"
+            if "工具联测" in str(body):
+                if "本轮查询已结束" in str(body):
+                    assert "fixtureWebHit" in str(body) and "当前扫描总字节" in str(
+                        body
+                    )
+                    answer = "已收到两项结果"
+                else:
+                    answer = 'ORBIT_QUERY {"scan":"largest","web":"Xcode DerivedData"}'
+            if "禁用测试" in str(body):
+                answer = 'ORBIT_QUERY {"web":"Xcode DerivedData"}'
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -41,7 +52,7 @@ class Echo(BaseHTTPRequestHandler):
                             type="output_text",
                             text="## 归属待核实\n- **根据**扩展名 `.disk`，只能判断它可能是磁盘映像。\n- 请在 Finder 中查看「显示简介」。"
                             if "请说明依据" in str(body)
-                            else "ok",
+                            else answer,
                         )
                     ],
                 )
@@ -98,7 +109,7 @@ class Echo(BaseHTTPRequestHandler):
                     dict(
                         type="content_block_delta",
                         index=0,
-                        delta=dict(type="text_delta", text="ok"),
+                        delta=dict(type="text_delta", text=answer),
                     ),
                     dict(type="content_block_stop", index=0),
                     dict(
@@ -114,7 +125,7 @@ class Echo(BaseHTTPRequestHandler):
                         choices=[
                             dict(
                                 index=0,
-                                delta=dict(role="assistant", content="ok"),
+                                delta=dict(role="assistant", content=answer),
                                 finish_reason=None,
                             )
                         ]

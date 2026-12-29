@@ -237,12 +237,75 @@ import AppKit
         }
         await wait(0.2)
         w.preferences.set(true, forKey: "OrbitChatConsent")
+        w.preferences.set(true, forKey: "OrbitToolConsent")
         w.questions.start(native, "hello", "这是什么文件？")
         for _ in 0..<250 where w.questions.task != nil { await wait(0.04) }
         check(w.questions.history.contains("ok"), "native docked reply")
         check(w.questions.answer.string.contains("Codex · gpt-5"), "resolved model on transcript")
         shot(map.window!, "chat")
         w.questions.clear()
+        check(w.questions.input.focusRingType == .none, "focus ring")
+        check(!w.questions.tools.available, "no implicit permissions")
+        w.questions.input.stringValue = "禁用测试"
+        w.questions.submit()
+        for _ in 0..<300 where w.questions.task != nil { await wait(0.04) }
+        check(
+          w.questions.answer.string.contains("未授权") && w.questions.history.isEmpty, "denied tool")
+        w.questions.clear()
+        w.preferences.set(true, forKey: ChatTools.scanKey)
+        let stats = w.questions.tools
+        for bad in [
+          #"{"delete":"x"}"#, #"{"scan":"name:Orbit"}"#, #"{"web":"Xcode"}"#,
+          #"{"scan":"largest","shell":"ls"}"#,
+        ] {
+          check((try? stats.parse(ChatTools.marker + bad)) == nil, "invalid request")
+        }
+        for query in ["overview", "largest"] {
+          let data = try await stats.lookup(query)
+          check(
+            data.contains("字节") && !data.contains("OrbitDemo") && !data.contains("名称")
+              && !data.contains("上级目录") && !data.contains("[]"), "anonymous " + query)
+        }
+        w.preferences.set(true, forKey: "OrbitChatNames")
+        let found = try await w.questions.tools.lookup("name:child")
+        check(found.contains("child") && !found.contains("上级目录"), "named scan")
+        w.preferences.set(false, forKey: "OrbitChatNames")
+        w.preferences.set(true, forKey: ChatTools.webKey)
+        for invalid in [
+          "/Users/me", "a@example.com", "https://example.org", "127.0.0.1", "a\nb", "ghp_key",
+          "sk-key",
+        ] {
+          check(!ChatTools.validQuery(invalid), "blocked search term")
+        }
+        w.settings.show(5)
+        await wait(0.2)
+        shot(w.settings.window, "permissions")
+        w.settings.window.orderOut(nil)
+        for service in ["DeepSeek Harness"]
+          + (ProcessInfo.processInfo.environment["ORBIT_TEST_BUDDY"] == nil
+            ? [] : ["WorkBuddy Code"]) + ["Codex"]
+        {
+          w.questions.clear()
+          let prompt = w.questions.message("工具联测")
+          w.questions.start(.assistant(service), prompt, "工具联测")
+          for _ in 0..<400 where w.questions.task != nil { await wait(0.04) }
+          check(
+            w.questions.history.contains("已收到两项结果")
+              && !w.questions.answer.string.contains("ORBIT_QUERY")
+              && w.questions.answer.string.contains("已查询扫描"),
+            "tool loop " + service + " " + w.questions.answer.string)
+          print("PASS tool loop", service)
+        }
+        shot(map.window!, "tools")
+        w.questions.clear()
+        w.questions.start(native, w.questions.message("工具联测"), "工具联测")
+        w.questions.changeTool(ChatTools.webKey)
+        check(
+          w.questions.task == nil && !w.questions.tools.web && w.questions.tools.scan != nil
+            && w.questions.history.isEmpty, "web permission revocation")
+        w.questions.changeTool(ChatTools.scanKey)
+        check(!w.questions.tools.available, "scan revocation")
+        print("PASS stop and revoke permissions")
         for q in ["首轮样本", "追问样本"] {
           w.questions.input.stringValue = q
           w.questions.submit()
@@ -419,6 +482,7 @@ import AppKit
       print("settings sheet closed")
       w.settings.window.orderOut(nil)
       w.preferences.set(true, forKey: "OrbitChatConsent")
+      w.preferences.set(true, forKey: "OrbitToolConsent")
       print("opening ask")
       w.ask(item)
       await wait(0.2)
