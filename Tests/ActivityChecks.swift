@@ -17,6 +17,8 @@ import CoreServices
             var tested = 0
             for node in snapshot.root.children where node.note == nil {
                 let st = before[node.name]!
+                precondition(node.created?.timeIntervalSince1970 == Double(st.st_birthtimespec.tv_sec))
+                precondition(node.entry.fileID == st.st_ino)
                 precondition(node.accessed?.timeIntervalSince1970 == Double(st.st_atimespec.tv_sec))
                 precondition(node.modified?.timeIntervalSince1970 == Double(st.st_mtimespec.tv_sec))
                 tested += 1

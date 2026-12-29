@@ -21,8 +21,9 @@ final class Node {
     let name: String
     let size: Int
     private var manual:[Node] = []
-    private var storage:Storage?
+    private(set) var storage:Storage?
     fileprivate var record = OrbitEntry()
+    var entry:OrbitEntry {record}
     private var visible:[Int:Node] = [:]
     struct Children:RandomAccessCollection {
         let node:Node
@@ -90,7 +91,21 @@ final class Node {
         for (i,item) in manual.enumerated() { item.parent = self; item.rank = i }
     }
     var path: [Node] { (parent?.path ?? []) + [self] }
-    var amount: String { note ?? bytes(size) }
+    func correspondingFolder(_ components:[Node])->Node? {
+        var folder = self
+        for part in components {
+            guard let p = folder.record.children,let i = folder.children.indices.first(where:{
+                p[$0].folder != 0 && p[$0].fileID == part.entry.fileID
+            }) else {return nil}
+            folder = folder.children[i]
+        }
+        return folder
+    }
+    var countsEvents:Bool {storage?.countsEvents ?? (groupStart != nil && parent?.countsEvents == true)}
+    var directEvents:Bool {countsEvents && !folder && groupStart == nil}
+    func formatted(_ amount:Int)->String {countsEvents ? amount.formatted()+" 次" : bytes(amount)}
+    var amount: String { note ?? formatted(size) }
+    var created:Date? {timestamp(record.created)}
     var modified:Date? {timestamp(record.modified)}
     var accessed:Date? {timestamp(record.accessed)}
     var latestFile:Date? {folder ? timestamp(record.directory?.pointee.latestFile ?? 0) : modified}
@@ -99,7 +114,7 @@ final class Node {
         guard seconds > 0, note == nil else {return nil}
         return Date(timeIntervalSince1970:TimeInterval(seconds))
     }
-    var canQueryUsage:Bool {storage != nil && note == nil && record.dataless == 0}
+    var canQueryUsage:Bool {storage != nil && !countsEvents && note == nil && record.dataless == 0}
     private var groupAge:AgeBytes?
     var age:AgeBytes {
         if let groupAge {return groupAge}

@@ -274,7 +274,9 @@ final class RankCell:NSTableCellView {
         guard let node else {return}
         guard let panel,let map = panel.map else {return}
         let metric = panel.metric
-        if node.note != nil {
+        if node.countsEvents {
+            time.stringValue = fraction > 0 && fraction < 0.001 ? "<0.1%" : String(format:"%.1f%%",fraction*100)
+        } else if node.note != nil {
             time.stringValue = "—"
         } else {
             switch metric {
@@ -286,7 +288,7 @@ final class RankCell:NSTableCellView {
         }
         let usage = waiting ? "正在查询" : ActivityDate.exact(lastUse)
         inspectionLines = node.inspection(path:detail,total:map.current.size,usage:usage)
-        time.setAccessibilityLabel(metric.rawValue+" "+time.stringValue)
+        time.setAccessibilityLabel((node.countsEvents ? "事件占比" : metric.rawValue)+" "+time.stringValue)
         setAccessibilityLabel(inspectionLines.joined(separator:"，"))
         if map.inspector.visible,map.inspector.item === node,!map.inspector.onChart {map.inspector.present(self,in:map)}
     }
@@ -294,12 +296,19 @@ final class RankCell:NSTableCellView {
         usageTask?.cancel()
         usageTask = nil
         node = item
-        name.stringValue = item.name
-        amount.stringValue = bytes(item.size)
+        name.stringValue = item.directEvents && map.fileMode ? item.parent?.name ?? item.name : item.name
+        amount.stringValue = item.formatted(item.size)
         let owner = map.realDirectory
         fraction = CGFloat(item.size)/CGFloat(max(1,map.current.size))
         let share = fraction > 0 && fraction < 0.001 ? "<0.1%" : String(format:"%.1f%%",fraction*100)
-        if let note = item.note {
+        if item.countsEvents {
+            if item.directEvents && map.fileMode {
+                let path = item.path.dropFirst(owner.path.count).dropLast(2).map(\.name).joined(separator:"/")
+                subtitle.stringValue = item.parent === owner ? "当前目录 · 仅本级" : path.isEmpty ? owner.name : path
+            } else {
+                subtitle.stringValue = item.directEvents ? "仅本级，不含子目录" : "含子目录"
+            }
+        } else if let note = item.note {
             subtitle.stringValue = note
         } else if map.fileMode {
             let path = item.path.dropFirst(owner.path.count).dropLast().map(\.name).joined(separator:"/")
@@ -307,7 +316,8 @@ final class RankCell:NSTableCellView {
         } else {
             subtitle.stringValue = item.folder ? "\(item.children.count) 个子项 · "+share : "占比 "+share
         }
-        icon.image = NSImage(systemSymbolName:item.folder ? "folder.fill" : "doc.fill",accessibilityDescription:item.folder ? "文件夹" : "文件")
+        let folder = item.folder || item.directEvents
+        icon.image = NSImage(systemSymbolName:folder ? "folder.fill" : "doc.fill",accessibilityDescription:folder ? "文件夹" : "文件")
         arrow.image = NSImage(systemSymbolName:item.folder ? "chevron.right" : "arrow.turn.down.right",accessibilityDescription:nil)
         panel = map.panel
         hasArrow = item.folder || item.parent !== owner
@@ -492,7 +502,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         folderButton.frame = R(x:grid.action-15,y:13,width:30,height:32)
         map?.rankingControl.frame = R(x:grid.margin,y:53,width:w-2*grid.margin,height:30)
         timeMenu.frame = R(x:w-grid.margin-87,y:87,width:90,height:23)
-        sumButton.frame = R(x:timeMenu.frame.minX-58,y:87,width:54,height:23)
+        sumButton.frame = R(x:timeMenu.isHidden ? w-grid.margin-54 : timeMenu.frame.minX-58,y:87,width:54,height:23)
         summary.frame = R(x:grid.margin-2,y:91,width:sumButton.frame.minX-grid.margin-4,height:19)
         // The native inset style contributes ten points above the first row.
         scroll.frame = R(x:0,y:107,width:w,height:max(0,bounds.height-128))
@@ -514,7 +524,10 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         heading.stringValue = map.current.name
         heading.toolTip = map.current.name
         total.stringValue = map.current.amount
-        empty.stringValue = map.fileMode ? "没有占用磁盘空间的文件" : "当前层级没有项目"
+        timeMenu.isHidden = map.current.countsEvents
+        sumButton.toolTip = map.current.countsEvents ? "连续拖选多项，查看合计事件数" : "连续拖选多项，查看合计占用"
+        needsLayout = true
+        empty.stringValue = map.current.countsEvents ? "没有匹配的目录事件" : map.fileMode ? "没有占用磁盘空间的文件" : "当前层级没有项目"
         updating = true
         rows.deselectAll(nil)
         rows.rowHeight = map.rowHeight
@@ -554,7 +567,8 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         if rows.numberOfRows != count {rows.noteNumberOfRowsChanged()}
         empty.isHidden = count > 0 || more
         guard !tally.active else {return}
-        let text = map.fileMode ? "含子目录 · 占用降序" : "\(count) 项 · 占用降序"
+        let text = map.current.countsEvents ? (map.fileMode ? "本级事件数降序" : "含子目录 · 事件数降序")
+            : map.fileMode ? "含子目录 · 占用降序" : "\(count) 项 · 占用降序"
         if summary.stringValue != text {summary.stringValue = text}
     }
 }
@@ -762,6 +776,7 @@ final class OrbitSplit:NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         addSubview(map)
+        addSubview(map.recent)
         map.frame = bounds
         grip.host = self
         grip.toolTip = "拖动调整排行宽度，双击恢复默认"
@@ -820,7 +835,10 @@ final class OrbitSplit:NSView {
         panel.alphaValue = fraction
         panel.frame = R(x:leading,y:1,width:width,height:max(0,bounds.height-13))
         grip.frame = R(x:leading-16,y:20,width:16,height:max(0,bounds.height-40))
-        map.frame = R(x:0,y:0,width:max(0,leading-16*fraction),height:bounds.height)
+        let canvasWidth = max(0,leading-16*fraction)
+        let strip = map.recent.space
+        map.recent.frame = R(x:0,y:0,width:canvasWidth,height:strip)
+        map.frame = R(x:0,y:strip,width:canvasWidth,height:max(0,bounds.height-strip))
         superview?.needsDisplay = true
         map.needsDisplay = true
         window?.invalidateCursorRects(for:grip)

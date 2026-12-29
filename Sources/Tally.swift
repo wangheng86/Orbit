@@ -63,15 +63,15 @@ extension RankPanel {
     func setSum(_ active:Bool) {
         tally = Tally(active:active)
         sumButton.title = active ? "完成" : "合计"
-        sumButton.toolTip = active ? "结束合计，清除选择" : "连续拖选多项，查看合计占用"
+        sumButton.toolTip = active ? "结束合计，清除选择" : map?.current.countsEvents == true ? "连续拖选多项，查看合计事件数" : "连续拖选多项，查看合计占用"
         map?.clearFocus()
         updateTally()
     }
     private func updateTally() {
         guard let map else {return}
         if tally.active {
-            summary.stringValue = tally.hasItems ? "已选 \(tally.rows.count) 项 · "+bytes(tally.amount) : "拖选多项"
-            summary.toolTip = summary.stringValue+"，仅合计已统计占用"
+            summary.stringValue = tally.hasItems ? "已选 \(tally.rows.count) 项 · "+map.current.formatted(tally.amount) : "拖选多项"
+            summary.toolTip = summary.stringValue+(map.current.countsEvents ? "，仅合计可归属的事件" : "，仅合计已统计占用")
         } else {
             summary.toolTip = nil
             updatePage()

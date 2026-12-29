@@ -22,6 +22,7 @@ final class OrbitWindow:NSWindow {
             } else if event.type == .flagsChanged {
                 map.optionHeld = event.modifierFlags.contains(.option)
             } else if event.type == .keyDown && event.keyCode == 53 {
+                if map.recent.cancel() {return}
                 if map.divider?.grip.cancelDrag() == true || map.panel.cancelSelection() {return}
                 if map.inspector.visible {
                     map.inspector.dismiss()
@@ -165,7 +166,7 @@ final class InspectionCard:NSView {
 }
 
 extension MapView {
-    var lens:Bool {source != nil && (optionHeld || lensPinned)}
+    var lens:Bool {source != nil && !current.countsEvents && (optionHeld || lensPinned)}
     var reduceMotion:Bool {NSWorkspace.shared.accessibilityDisplayShouldReduceMotion}
     @objc func toggleLens() {lensPinned.toggle()}
     func refreshLens() {
@@ -176,7 +177,7 @@ extension MapView {
     }
     func updateAgeSummary() {
         let button = footer.age
-        button.isHidden = source == nil || scanning
+        button.isHidden = source == nil || scanning || current.countsEvents
         guard !button.isHidden else {footer.needsLayout=true;return}
         let sum = panel.tally
         let age = sum.hasItems ? sum.age : current.age

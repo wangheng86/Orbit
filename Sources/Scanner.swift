@@ -14,7 +14,15 @@ struct Snapshot {
 final class Storage {
     let handle:UnsafeMutableRawPointer
     let cutoff:UInt32
-    init(_ handle:UnsafeMutableRawPointer,cutoff:UInt32) {self.handle = handle; self.cutoff = cutoff}
+    // Projections borrow names from the original scan, never from the journal.
+    let original:Storage?
+    let countsEvents:Bool
+    init(_ handle:UnsafeMutableRawPointer,cutoff:UInt32,original:Storage? = nil,countsEvents:Bool = false) {
+        self.handle = handle
+        self.cutoff = cutoff
+        self.original = original
+        self.countsEvents = countsEvents
+    }
     deinit {orbit_release(handle)}
 }
 

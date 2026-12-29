@@ -16,16 +16,17 @@ cat > Orbit.app/Contents/Info.plist <<'PLIST'
 <key>CFBundleName</key><string>Orbit</string>
 <key>CFBundleIconFile</key><string>Orbit.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>23</string>
-<key>CFBundleShortVersionString</key><string>0.11.2</string>
+<key>CFBundleVersion</key><string>24</string>
+<key>CFBundleShortVersionString</key><string>0.12.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
 xcrun clang++ -std=c++20 -O3 -Wall -c Sources/Bulk.cpp -o .build/Bulk.o
+xcrun clang++ -std=c++20 -O3 -Wall -c Sources/EventBatch.cpp -o .build/EventBatch.o
 compile_orbit() {
     xcrun swiftc -O -import-objc-header Sources/Bulk.h "$@" .build/Bulk.o -lc++
 }
-compile_orbit Sources/*.swift -o Orbit.app/Contents/MacOS/Orbit
+compile_orbit Sources/*.swift .build/EventBatch.o -o Orbit.app/Contents/MacOS/Orbit
 compile_orbit Sources/{Tree,Scanner}.swift Tests/main.swift -o .build/test
 codesign --force --options runtime --timestamp=none --sign "$identity" Orbit.app
 # A rebuild can otherwise retain the directory date of the first prototype.
@@ -34,6 +35,7 @@ codesign --verify --strict Orbit.app
 xcrun swift Tests/CheckIcon.swift Orbit.app
 compile_orbit Sources/{Tree,Scanner}.swift Tests/Compare.swift -o .build/compare
 compile_orbit Sources/{Tree,Scanner,Activity}.swift Tests/ActivityChecks.swift -o .build/activity-test
+compile_orbit Sources/{Tree,Scanner,RecentJournal}.swift Tests/RecentChecks.swift .build/EventBatch.o -o .build/recent-test
 
 # Publish the ZIP only after verifying its icon and bundle metadata.
 version=$(plutil -extract CFBundleShortVersionString raw Orbit.app/Contents/Info.plist)

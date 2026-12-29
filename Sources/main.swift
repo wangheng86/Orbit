@@ -48,6 +48,10 @@ final class MapView:NSView, NSToolbarDelegate {
     lazy var sectors = makeSectors(root)
     var hover:Node? {didSet {panel.retint()}}
     let panel = RankPanel()
+    lazy var recent = RecentBar(self)
+    private(set) var recentScope:Node?
+    private(set) var recentURL:URL?
+    private(set) var recentMode:RecentMode = .all
     let footer = Footer()
     let meter = CenterMeter(frame:.zero)
     let welcome = WelcomeView(frame:.zero)
@@ -90,7 +94,7 @@ final class MapView:NSView, NSToolbarDelegate {
     private var trail = [Node]()
     var route:[Node] {trail.last === current ? trail : current.path}
     func updateBreadcrumbs() {
-        let icon = current === root && volumeRoot ? Self.diskIcon : Self.folderIcon
+        let icon = current === root && volumeRoot && (recentURL ?? source) == source ? Self.diskIcon : Self.folderIcon
         pathBar.setPath(route.map(\.name),icon:grouped ? nil : icon)
         if let bar = window?.toolbar, bar.items.contains(where:{$0.itemIdentifier == pathID}) {
             if route.count > 1 {
@@ -147,6 +151,7 @@ final class MapView:NSView, NSToolbarDelegate {
         syncUI()
     }
     func syncUI() {
+        recent.sync()
         welcome.isHidden = source != nil
         modes.isEnabled = !scanning
         back.isEnabled = current.parent != nil
@@ -346,6 +351,7 @@ final class MapView:NSView, NSToolbarDelegate {
     }
     func start(_ selected:URL) {
         guard !scanning else {return}
+        recent.cancel()
         welcome.finish()
         clearEffects()
         let url = selected.path == "/" ? URL(fileURLWithPath:"/System/Volumes/Data") : selected
@@ -389,6 +395,15 @@ final class MapView:NSView, NSToolbarDelegate {
                 switch result {
                 case .success(let snapshot):
                     self.clearEffects()
+                    self.recent.reset()
+                    if let saved = self.savedView {
+                        self.directoryMode = saved.visit.directoryMode
+                        self.groupMode = saved.visit.groupMode
+                    }
+                    self.savedView = nil
+                    self.recentScope = nil
+                    self.recentURL = nil
+                    self.recentMode = .all
                     self.panel.tally = Tally()
                     self.lensPinned = false
                     self.lastCount = snapshot.stats.visited
@@ -490,6 +505,61 @@ final class MapView:NSView, NSToolbarDelegate {
         let originFile:Node?
     }
     private var parentLists:[ObjectIdentifier:ListPosition] = [:]
+    private struct SavedView {
+        let visit:Visit
+        let history:NavigationHistory
+        let lists:[ObjectIdentifier:ListPosition]
+    }
+    private var savedView:SavedView?
+
+    private func prepareViewChange() {
+        clearEffects()
+        clearFocus()
+        timer?.invalidate()
+        progress = 1
+        press = nil
+        origins.removeAll()
+        departing.removeAll()
+        parentLists.removeAll()
+        if panel.tally.active {panel.setSum(false)}
+        window?.makeFirstResponder(self)
+    }
+    func presentRecent(_ result:Node,filter:RecentFilter,scope:Node,url:URL) {
+        let previous = recentScope == nil ? [] : Array(realDirectory.path.dropFirst())
+        if savedView == nil {savedView = SavedView(visit:visit(),history:history,lists:parentLists)}
+        prepareViewChange()
+        recentMode = filter.mode
+        recentScope = scope
+        recentURL = url
+        trail.removeAll()
+        root = result
+        current = result.correspondingFolder(previous) ?? result
+        directoryMode = filter.mode == .added ? 0 : 1
+        groupMode = 0
+        colors.reset(source?.path ?? url.path)
+        layoutRings()
+        needsDisplay = true
+    }
+    func endRecent() {
+        guard let saved = savedView,let first = saved.visit.route.first,let last = saved.visit.route.last else {return}
+        prepareViewChange()
+        savedView = nil
+        recentMode = .all
+        recentScope = nil
+        recentURL = nil
+        root = first
+        current = last
+        trail = saved.visit.route
+        history = saved.history
+        directoryMode = saved.visit.directoryMode
+        groupMode = saved.visit.groupMode
+        parentLists = saved.lists
+        parentLists[ObjectIdentifier(last)] = ListPosition(level:saved.visit.levelY,file:saved.visit.fileY,
+            ranking:saved.visit.ranking,originFile:nil)
+        colors.reset(source?.path ?? "")
+        layoutRings()
+        needsDisplay = true
+    }
     var grouped:Bool {current.groupStart != nil}
     private var inGroupRoute:Bool {route.contains{$0.groupStart != nil}}
     var fileMode:Bool {rankingControl.selectedSegment == 1}
@@ -544,6 +614,9 @@ final class MapView:NSView, NSToolbarDelegate {
         fileOffset = position?.file ?? 0
         files = position?.ranking ?? FileRanking(current)
         rankingControl.selectedSegment = inGroupRoute ? groupMode : directoryMode
+        rankingControl.setLabel(current.countsEvents ? "全部目录":"全部文件",forSegment:1)
+        rankingControl.setToolTip(current.countsEvents ? "各目录含子目录的事件数":"直属文件和文件夹一起排序，文件夹按总占用计算",forSegment:0)
+        rankingControl.setToolTip(current.countsEvents ? "按直接发生在各目录的事件数排序，不重复计入祖先":"展开所有子目录，仅按单个文件的磁盘占用排序",forSegment:1)
         rankingControl.isHidden = false
         colors.enter(current)
         rebuildChart()
@@ -639,6 +712,12 @@ final class MapView:NSView, NSToolbarDelegate {
     func chart() {
         let sum = panel.tally
         let focus = sum.active ? nil : hover
+        if recentMode != .all && current.size == 0 {
+            let empty = recentMode == .busy ? "没有匹配的目录事件" : "没有匹配的文件"
+            label(empty,R(x:0,y:center.y-27,width:w,height:28),17,white,.semibold,.center)
+            label("试试其他时间范围或返回全部占用",R(x:0,y:center.y+6,width:w,height:23),13,muted,.regular,.center)
+            return
+        }
         let widthAvailable = radius-hole
         for ring in displayedRings() {
             let inner = hole+ring.inner*widthAvailable
@@ -654,8 +733,8 @@ final class MapView:NSView, NSToolbarDelegate {
         let x = center.x-hole+5, y = center.y, width = hole*2-10
         let size = sum.hasItems ? sum.amount : n.size
         let age = sum.hasItems ? sum.age : n.age
-        let title = sum.hasItems ? "已选 \(sum.rows.count) 项" : n.name
-        let amount = lens ? (age.unknown == size ? "—" : bytes(age.old)) : sum.hasItems ? bytes(size) : n.amount
+        let title = sum.hasItems ? "已选 \(sum.rows.count) 项" : n.directEvents && fileMode ? n.parent?.name ?? n.name : n.name
+        let amount = lens ? (age.unknown == size ? "—" : bytes(age.old)) : sum.hasItems ? current.formatted(size) : n.amount
         label(title,R(x:x,y:y-45,width:width,height:24),14,focus == nil ? muted : white,.medium,.center)
         label(amount,R(x:x,y:y-18,width:width,height:36),min(28,hole*0.265),white,.semibold,.center)
         if intro < 0.36 {return}
@@ -665,7 +744,9 @@ final class MapView:NSView, NSToolbarDelegate {
                 String(format:"超 1 年 · %.1f%%",Double(age.old)*100/Double(size))
         } else if sum.hasItems || focus != nil {
             info = String(format:"%.1f%%",Double(size)*100/Double(max(1,current.size)))
-        } else {info = current === root ? "已统计占用" : "↑  返回上级"}
+        } else if current !== root {info = "↑  返回上级"}
+        else if recent.previewing {info = recent.previewTitle}
+        else {info = current.countsEvents ? "目录事件" : recentMode == .all ? "已统计占用" : "当前占用"}
         label(info,R(x:x,y:y+21,width:width,height:24),13,focus == nil ? (current === root ? muted : oklch(dark ? 0.78 : 0.45,0.12,displayedAnchor.hue)) : accent,.medium,.center)
     }
     override func draw(_ dirtyRect:R) {
@@ -687,6 +768,7 @@ final class MapView:NSView, NSToolbarDelegate {
     }
     func go(_ n:Node?,originFile:Node? = nil,restoring:Visit? = nil) {
         guard let n,n.folder || n.groupStart != nil else {return}
+        if !recent.previewing {recent.cancel()}
         if n.groupStart != nil, divider?.shown == false {divider?.setShown(true,animated:false)}
         guard n !== current else {return}
         clearEffects()
@@ -1146,6 +1228,45 @@ if CommandLine.arguments.contains("--check") {
         expect(single.highlight == nil)
     }
     print("普通选择、移动指针、切换行、撤选与合计在浅色和深色下的高亮及容量条一致")
+    do {
+        let bar = view.recent
+        let original = view.root, frame = view.panel.frame
+        let scope = original.children.first{$0.name == "Design" && $0.folder} ?? original
+        if scope !== original {view.go(scope)}
+        expect(!bar.isHidden && bar.frame.maxX < frame.minX)
+        bar.modes.selectedSegment = 2
+        bar.chooseMode()
+        expect(bar.periods.selectedSegment == 2 && bar.cancel() && view.root === original)
+        for mode in [RecentMode.added,.changed,.busy] {
+            bar.modes.selectedSegment = Int(mode.rawValue)
+            bar.periods.selectedSegment = 0
+            bar.minimum.selectItem(at:0)
+            bar.change()
+            let until = Date().addingTimeInterval(30)
+            while bar.loading && Date()<until {RunLoop.current.run(until:Date().addingTimeInterval(0.02))}
+            expect(!bar.loading && !bar.previewing && view.recentMode == mode)
+            expect(view.panel.frame == frame && view.recentScope === scope)
+            expect(view.diskURL(view.root)?.path == (scope === original ? url : url.appendingPathComponent(scope.name)).path)
+            expect(view.current.countsEvents == (mode == .busy))
+            expect(view.fileMode == (mode != .added))
+            if mode == .busy {
+                expect(view.current.amount.hasSuffix("次") && !view.lens)
+                if let row = view.rankedNode(0) {
+                    expect(row.directEvents && view.diskURL(row) == view.diskURL(row.parent!))
+                }
+            }
+            _ = render()
+        }
+        bar.modes.selectedSegment = 0
+        bar.chooseMode()
+        expect(view.current === scope && view.root === original && !view.fileMode)
+        if scope !== original {
+            view.go(original)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.44))
+            expect(view.progress == 1)
+        }
+        print("时间视图、取消、目录范围、事件单位、排行布局与返回原图通过")
+    }
     _ = render()
     let s = view.sectors.first{$0.level == 0 && $0.node.folder}!
     let theta = (s.start+s.end)*Double.pi

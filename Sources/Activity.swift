@@ -91,6 +91,12 @@ extension Node {
     func inspection(path:String,total:Int,usage:String)->[String] {
         if let note {return [name,path,note]}
         let share = Double(size)/Double(max(1,total))*100
+        if countsEvents {
+            let title = directEvents ? parent?.name ?? name : name
+            let scope = directEvents ? "仅统计直接发生在该目录的事件" : "包含子目录的事件"
+            return [title,path,"事件数\t"+formatted(size)+" · "+String(format:"%.2f%%",share),
+                    scope,"系统可能合并事件，条数不代表写入次数。"]
+        }
         var lines = [name,path,"占用\t"+bytes(size)+" · "+String(format:"%.2f%%",share)]
         if groupStart != nil {
             lines.append("合并项目\t\(children.count) 项")
@@ -98,6 +104,7 @@ extension Node {
         } else {
             lines += ["最近使用\t"+usage,"最近修改\t"+ActivityDate.exact(modified),
                       "最近访问\t"+ActivityDate.exact(accessed)]
+            if !folder && storage?.original != nil {lines.append("创建时间\t"+ActivityDate.exact(created))}
             if folder {
                 lines.append("内部文件最近修改\t"+ActivityDate.exact(latestFile))
                 lines.append("直属子项\t\(children.count) 项")

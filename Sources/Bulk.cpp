@@ -116,7 +116,7 @@ struct Record {
     attrreference_t name;
     dev_t device;
     fsobj_type_t type;
-    struct timespec modified, accessed;
+    struct timespec created, modified, accessed;
     uint32_t flags;
     uint64_t id;
     uint32_t links;
@@ -126,7 +126,7 @@ struct Record {
 constexpr auto common = ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE |
                         ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
 constexpr auto fileAttrs = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE;
-constexpr auto timeAttrs = ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME;
+constexpr auto timeAttrs = ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME;
 uint32_t seconds(time_t t) {
     return t > 0 && t <= UINT32_MAX ? static_cast<uint32_t>(t) : 0;
 }
@@ -156,7 +156,7 @@ struct Engine {
         uint64_t id = 0;
         int64_t size = 0;
         uint8_t note = 0;
-        uint32_t modified = 0, accessed = 0;
+        uint32_t modified = 0, accessed = 0, created = 0;
         if (rec && !rec->error && (rec->attrs.commonattr & common) == common &&
             (rec->type != VREG || (rec->attrs.fileattr & fileAttrs) == fileAttrs)) {
             type = rec->type;
@@ -165,6 +165,7 @@ struct Engine {
             nlink = rec->links;
             size = std::max<int64_t>(0,rec->allocated);
             // Optional attributes must not turn into per-entry stat calls on other filesystems.
+            if (rec->attrs.commonattr & ATTR_CMN_CRTIME) created = seconds(rec->created.tv_sec);
             if (rec->attrs.commonattr & ATTR_CMN_MODTIME) modified = seconds(rec->modified.tv_sec);
             if (rec->attrs.commonattr & ATTR_CMN_ACCTIME) accessed = seconds(rec->accessed.tv_sec);
             if (rec->device != device) note = 2;
@@ -180,6 +181,7 @@ struct Engine {
                 id = st.st_ino;
                 nlink = st.st_nlink;
                 size = std::max<int64_t>(0,st.st_blocks)*512;
+                created = seconds(st.st_birthtimespec.tv_sec);
                 modified = seconds(st.st_mtimespec.tv_sec);
                 accessed = seconds(st.st_atimespec.tv_sec);
             }
@@ -190,7 +192,7 @@ struct Engine {
         size_t len = strlen(name)+1;
         auto stored = w.names.take(len);
         memcpy(stored,name,len);
-        OrbitEntry e{stored,nullptr,0,0,note,uint8_t((bits & SF_DATALESS) != 0),0,modified,accessed};
+        OrbitEntry e{stored,nullptr,0,0,note,uint8_t((bits & SF_DATALESS) != 0),0,modified,accessed,created,id};
         if (note) ++skipped;
         else if (type == VDIR) {
             e.folder = 1;
@@ -368,6 +370,7 @@ extern "C" void *orbit_scan(int fd,int workers,int legacy,uint32_t cutoff,const 
     engine->cutoff = cutoff;
     engine->workers.reset(new Worker[workers]);
     root->folder = 1;
+    root->fileID = info.st_ino;
     engine->jobs.push_back({fd,root,initialArea(limitedRoot),1.0});
     std::vector<std::thread> pool;
     for (int i=0;i<workers;++i)
@@ -387,3 +390,5 @@ extern "C" void *orbit_scan(int fd,int workers,int legacy,uint32_t cutoff,const 
     return engine.release();
 }
 extern "C" void orbit_release(void *owner) { delete static_cast<Engine*>(owner); }
+
+#include "Recent.hpp"

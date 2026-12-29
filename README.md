@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#开始使用">开始使用</a> ·
   <a href="#图表配色">图表配色</a> ·
+  <a href="#近期活动">近期活动</a> ·
   <a href="#时间与占用">时间与占用</a> ·
   <a href="#常用操作">常用操作</a> ·
   <a href="#从源码构建">从源码构建</a> ·
@@ -50,6 +51,22 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 | 朝霞 | 海湾 |
 | :---: | :---: |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dawn-dark.png"><img src="docs/images/dawn-light.png" width="520" alt="朝霞配色，珊瑚红、藤紫和杏黄的分支"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/bay-dark.png"><img src="docs/images/bay-light.png" width="520" alt="海湾配色，深蓝、湖蓝和青绿的分支"></picture> |
+
+## 近期活动
+
+扫描完成后，在旭日图下方选择视图。筛选从当前目录开始，图表和右侧排行同步更新。切换到「全部占用」可回到筛选前的目录、排行和滚动位置。
+
+| 视图 | 默认范围 | 统计口径 |
+| --- | --- | --- |
+| 新增文件 | 近 7 天 | 创建时间在范围内或有创建事件的现存文件，按扫描时占用合计，同一文件只计一次 |
+| 变动大文件 | 近 30 天 | 有创建或内容修改事件的现存文件，按当前占用降序。默认至少 100 MB，也可选择 10 MB、1 GB 或不限大小 |
+| 活跃目录 | 近 7 天 | 按创建、移除、重命名和内容修改的事件条数排行。「全部目录」只计直接发生在各目录中的事件，「当前层级」按子树汇总 |
+
+三个视图都可以切换 1、7、30 天，截止时间为本次扫描结束时。**文件占用反映它们现有的大小，无法据此计算磁盘净增量。** 已移除文件只可能计入目录活动。系统可能合并多次操作，一条记录带多个标记也只计一次。
+
+无需上一次扫描。首次打开时间视图时，Orbit 按需读取 macOS 的 FSEvents 历史。整卷可能需要几分钟，期间前两个视图会先按创建时间或修改时间预览。按 Esc 可取消。已经读取的较长时间范围可在内存中复用，退出应用后清空。
+
+事件的时间边界是近似值。日志保留期、访问权限以及路径变化都可能影响覆盖范围。事件缺失或不可用时会显示提示。日志不可用时，「新增文件」仍可按创建时间查看，其他两个视图无法确认活动情况。
 
 ## 时间与占用
 
@@ -94,7 +111,7 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前版本为 **0.11.2**。已在 Apple Silicon、macOS 27、Xcode 27 和 Swift 6.4 下验证。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前版本为 **0.12.0**。已在 Apple Silicon、macOS 27、Xcode 27 和 Swift 6.4 下验证。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
 git clone https://github.com/wangheng86/Orbit.git
@@ -121,6 +138,7 @@ open ./Orbit.app
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 .build/activity-test
+.build/recent-test
 .build/compare Design
 xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 .build/privacy
@@ -128,6 +146,7 @@ xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 ```
 
 - `activity-test` 核对时间戳、目录汇总和 Spotlight 查询。
+- `recent-test` 验证事件边界、文件身份、去重、目录排行、日志不可用时的预览和取消，并只读查询示例目录的事件。
 - `compare` 对照批量与逐项扫描，检查进度和取消。运行期间请保持被测目录稳定。
 - `privacy` 在内存中检查受限路径规则、时间边界和去重逻辑。
 - `--check` 使用当前工作目录验证扫描、首页、图表、排行、配色和悬停卡片。它还会向测试窗口发送模拟滚动事件，检查手势导航和历史恢复。请在图形登录会话中运行。
@@ -139,6 +158,7 @@ xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 | 入口 | 职责 |
 | --- | --- |
 | [Scanner.swift](Sources/Scanner.swift) · [Bulk.cpp](Sources/Bulk.cpp) | 只读打开目录，使用 `getattrlistbulk` 批量获取元数据，限制并发并汇总分配空间 |
+| [RecentBar.swift](Sources/RecentBar.swift) · [RecentJournal.swift](Sources/RecentJournal.swift) · [Recent.hpp](Sources/Recent.hpp) | 图表下方的时间筛选、按卷回放系统事件、匹配扫描结果与目录汇总 |
 | [Tree.swift](Sources/Tree.swift) · [Colors.swift](Sources/Colors.swift) | 扇区布局、小项合并、文件排行、OKLCH 分支配色和 OKLab 插值 |
 | [Themes.swift](Sources/Themes.swift) · [Navigation.swift](Sources/Navigation.swift) · [Interactions.swift](Sources/Interactions.swift) | 主题选择、历史导航、触控板手势与悬停卡片 |
 | [main.swift](Sources/main.swift) · [Interface.swift](Sources/Interface.swift) | AppKit 窗口、旭日图、原生表格、扫描进度和界面检查 |
