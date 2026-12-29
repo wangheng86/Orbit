@@ -117,7 +117,8 @@ struct Evidence {
     put(button("管理服务…", #selector(manage)), 367, 602, 102, 30)
     heading.font = .systemFont(ofSize: 19, weight: .semibold)
     heading.lineBreakMode = .byTruncatingMiddle
-    put(heading, 21, 559, 385, 29)
+    put(heading, 21, 559, 274, 29)
+    put(button("加入 AI 建议", #selector(addSuggestion)), 297, 559, 108, 28)
     put(button("定位", #selector(locate)), 407, 559, 59, 28)
     info.textColor = .secondaryLabelColor
     info.font = .systemFont(ofSize: 12)
@@ -243,6 +244,23 @@ struct Evidence {
     }
   }
   @objc func manage() { w.settings.show(3) }
+  @objc func addSuggestion() {
+    guard w.suggestions.enabled else {
+      w.settings.show(6)
+      return
+    }
+    guard !sample, scan == w.scanID, let target, let evidence, evidence.optionalName != nil,
+      task == nil, !history.isEmpty, let original = w.map.originalNode(target)
+    else {
+      status.stringValue = "请在问答结束后选择单个实际项目"
+      return
+    }
+    let reason = String(history.suffix(800))
+    let s = Suggestion(
+      owner: nil, scan: scan, node: original, reason: reason, evidence: evidence.stats,
+      risk: "模型推断待核实，请检查应用依赖和备份。")
+    status.stringValue = w.suggestions.add(s) ? "已加入「待清理 → AI 建议」" : "请检查重复项、扫描范围或退出审阅"
+  }
   @objc func locate() {
     guard let node = target, w.map.root.contains(node), !w.map.panel.reviewing else { return }
     w.map.panel.reveal(node)

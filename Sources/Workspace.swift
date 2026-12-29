@@ -116,6 +116,7 @@ struct Assistant: Equatable {
   var enabled: Bool { Preferences.configured && !paused }
   lazy var settings = OrbitSettings(self)
   lazy var questions = QuestionPanel(self)
+  lazy var suggestions = SuggestionInbox(self)
   lazy var sharing = Sharing(self)
   lazy var installer = Integration(self)
   init(_ map: MapView) { self.map = map }
@@ -142,6 +143,7 @@ struct Assistant: Equatable {
     scanID = UUID()
     completed = map.recent.scanDate
     coverage = snapshot.stats.summary + " · 主动跳过 \(snapshot.stats.excluded)"
+    suggestions.clear()
     sharing.scanCompleted()
     questions.invalidate()
     settings.refreshIfVisible()
@@ -153,6 +155,7 @@ struct Assistant: Equatable {
     } else {
       sharing.stop()
     }
+    if !enabled { suggestions.clear() }
     questions.reset()
     settings.refreshIfVisible()
   }

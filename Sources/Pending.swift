@@ -5,8 +5,20 @@ struct PendingList {
     struct Entry {
         let node:Node
         var checked = true
+        var proposal:UUID?
     }
-    private(set) var entries:[Entry] = []
+    private(set) var version = UUID()
+    private(set) var entries:[Entry] = [] {didSet {version = UUID()}}
+    mutating func adopt(_ batch:[Suggestion]) throws {
+        guard !batch.isEmpty else{return}
+        var staged = self
+        staged.save()
+        for s in batch {
+            if let issue = staged.conflict(s.node) {throw ConnectError(issue+"。请分开选择，不会合并父子项目。")}
+            staged.entries.append(Entry(node:s.node,checked:false,proposal:s.id))
+        }
+        self = staged
+    }
     private var history:[[Entry]] = []
     var amount:Int {entries.reduce(0){$0+$1.node.size}}
     var checked:[Node] {entries.compactMap{$0.checked ? $0.node : nil}}
@@ -16,7 +28,13 @@ struct PendingList {
         if history.count > 30 {history.removeFirst()}
     }
     mutating func undo() {
-        if let old = history.popLast() {entries = old}
+        if var old = history.popLast() {
+            let checkedIDs = Set(entries.filter(\.checked).compactMap(\.proposal))
+            for i in old.indices {
+                if let id = old[i].proposal,!checkedIDs.contains(id) {old[i].checked = false}
+            }
+            entries = old
+        }
     }
     var canUndo:Bool {!history.isEmpty}
     mutating func change(_ nodes:[Node],remove:Bool) {
@@ -68,7 +86,7 @@ extension MapView {
         guard root.contains(n),n !== root,n.groupStart == nil,!n.summaryRow else {return nil}
         guard var base = recentScope else {return n}
         for part in n.path.dropFirst() {
-            guard let child = base.children.first(where:{$0.name == part.name && $0.folder == part.folder}) else {return nil}
+            guard let child = base.children.first(where:{$0.name == part.name && $0.folder == part.folder && $0.entry.fileID == part.entry.fileID && $0.entry.device == part.entry.device}) else {return nil}
             base = child
         }
         return base
@@ -165,6 +183,7 @@ extension RankPanel {
             map.recent.modes.selectedSegment = 0
             map.recent.chooseMode()
         }
+        map.workspace.sharing.takeOver()
         map.clearFocus()
         if map.divider?.shown == false {map.divider?.setShown(true,animated:false)}
         tray.setHover(false)
@@ -174,7 +193,10 @@ extension RankPanel {
     }
     func closePending() {
         guard reviewing else {return}
+        review.reviewSession = UUID()
         review.confirmation?.cancelSheet()
+        review.sections.selectedSegment = 0
+        review.suggestions.releaseRows()
         review.selection = Tally(active:true)
         review.focus = nil
         review.isHidden = true
@@ -459,16 +481,18 @@ final class PendingTray:NSButton {
         heading.frame = R(x:40,y:15,width:48,height:21)
         arrow.frame = R(x:w-18,y:17,width:11,height:15)
         let end = w-26
-        let countWidth = min(ceil(countLabel.intrinsicContentSize.width)+6,max(0,end-91-6-88))
+        let countWidth = min(ceil(countLabel.intrinsicContentSize.width)+6,max(0,end-91-6-74))
         countLabel.frame = R(x:91,y:16,width:countWidth,height:19)
         let start = countLabel.isHidden ? 91 : countLabel.frame.maxX+6
         detail.frame = R(x:start,y:countLabel.isHidden ? 16 : 15,width:max(0,end-start),height:21)
     }
     func update(_ count:Int,_ size:Int) {
-        let empty = count == 0
+        let ai = panel?.map?.workspace.suggestions.items.count ?? 0
+        let empty = count == 0 && ai == 0
         countLabel.isHidden = empty
-        countLabel.stringValue = empty ? "" : count.formatted()+" 项"
+        countLabel.stringValue = ai > 0 ? "人工 \(count) · AI \(ai)" : (empty ? "" : count.formatted()+" 项")
         detail.stringValue = empty ? "拖入项目或按 ⌘⌫" : bytes(size)
+        if ai > 0 && count == 0 {detail.stringValue = "查看建议"}
         detail.font = empty ? .systemFont(ofSize:12) : .monospacedDigitSystemFont(ofSize:14,weight:.semibold)
         detail.textColor = empty ? .secondaryLabelColor : .labelColor
         needsLayout = true
@@ -505,6 +529,10 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
     let table = NSTableView()
     let scroll = NSScrollView()
     let previous = RankPanel.actionButton("chevron.left","返回排行")
+    let sections = NSSegmentedControl(labels:["人工","AI 建议"],trackingMode:.selectOne,target:nil,action:nil)
+    var showingSuggestions:Bool {sections.selectedSegment == 1}
+    let suggestions = SuggestionReview()
+    var reviewSession = UUID()
     let heading = NSTextField(labelWithString:"待清理")
     let clear = NSButton(title:"清空列表",target:nil,action:nil)
     let packageIcon = cartonSymbol(size:52)
@@ -524,6 +552,14 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
     func setup(_ panel:RankPanel) {
         self.panel = panel
         isHidden = true
+        sections.target = self
+        sections.action = #selector(selectSection)
+        sections.selectedSegment = 0
+        sections.segmentDistribution = .fillEqually
+        sections.controlSize = .small
+        suggestions.setup(panel)
+        addSubview(sections)
+        addSubview(suggestions)
         previous.target = self
         previous.action = #selector(back)
         heading.font = .systemFont(ofSize:19,weight:.semibold)
@@ -584,6 +620,8 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         super.layout()
         let w = bounds.width,h = bounds.height
         guard w>200 else {return}
+        sections.frame = R(x:42,y:15,width:w-136,height:29)
+        suggestions.frame = R(x:0,y:54,width:w,height:h-54)
         previous.frame = R(x:9,y:13,width:32,height:32)
         heading.frame = R(x:42,y:16,width:130,height:28)
         clear.frame = R(x:w-90,y:14,width:78,height:30)
@@ -618,6 +656,7 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         amount.setAccessibilityLabel("已勾选项目占用 "+amount.stringValue)
         clear.isEnabled = !isEmpty
         for v:NSView in [clear,amount,caption,scroll,note,trash,alternate] {v.isHidden = isEmpty}
+        packageIcon.isHidden = false
         emptyTitle.isHidden = !isEmpty
         empty.isHidden = !isEmpty
         needsDisplay = true
@@ -627,16 +666,18 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         note.stringValue = items.isEmpty ? "勾选要处理的项目" : "选择操作后，在弹窗中长按确认"
         table.deselectAll(nil)
         table.reloadData()
+        refreshSuggestions()
         panel.map?.updateAgeSummary()
         panel.map?.needsDisplay = true
     }
     @objc func ask(_ sender:NSButton) {
-        guard let window,window.attachedSheet == nil,confirmation == nil,
+        guard !showingSuggestions,let window,window.attachedSheet == nil,confirmation == nil,
               let panel,panel.reviewing,!panel.cleaning,let map = panel.map,!map.scanning,
               sender.isEnabled,sender === trash || sender === alternate else {return}
         let chosen = panel.pending.checked
         guard !chosen.isEmpty else {return}
         let permanent = sender === alternate
+        let scan = map.workspace.scanID, version = panel.pending.version, session = reviewSession
         let sheet = CleanupConfirmation(permanent:permanent,items:chosen,amount:selection.amount)
         confirmation = sheet
         window.beginSheet(sheet) { [weak self] result in
@@ -646,7 +687,9 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
             guard result == .OK,sheet.confirmed,panel.reviewing else {return}
             // AppKit may still be detaching the confirmation sheet here.
             DispatchQueue.main.async {
-                guard panel.pending.checked.elementsEqual(chosen,by:{$0 === $1}) else {return}
+                guard self.reviewSession == session,map.workspace.scanID == scan,panel.pending.version == version,
+                      sheet.hold.permanent == permanent,!self.showingSuggestions,
+                      panel.pending.checked.elementsEqual(chosen,by:{$0 === $1}) else {return}
                 self.execute(permanent:permanent,chosen:chosen)
             }
         }
@@ -760,7 +803,7 @@ extension PendingReview {
         guard let panel,panel.reviewing,!panel.cleaning,let map = panel.map,!map.scanning,
               map.recentScope == nil,let source = map.source,let window,window.attachedSheet == nil,
               confirmation == nil,trash.isEnabled else {return}
-        if CommandLine.arguments.contains("--check") {
+        if CommandLine.arguments.contains("--check") || CommandLine.arguments.contains("--alpha-check") {
             checkedActions.append(permanent)
             return
         }
@@ -785,11 +828,15 @@ extension PendingReview {
                     let request = try CleanupTarget(node,root:root,source:source)
                     try request.apply(permanent:permanent)
                     success.insert(ObjectIdentifier(node))
-                } catch {failures.append(node.name+" · "+error.localizedDescription)}
+                } catch {
+                    let path = node.path.dropFirst().map{$0.name}.joined(separator:"/")
+                    failures.append(path.debugDescription+" · "+error.localizedDescription)
+                }
             }
             DispatchQueue.main.async { [success,failures] in
                 window.endSheet(sheet)
                 panel.cleaning = false
+                map.workspace.sharing.finishReview(panel.pending,success:success)
                 panel.pending.finish(success)
                 panel.refreshPending()
                 let summary = (permanent ? "已永久删除 " : "已移入废纸篓 ")+String(success.count)+" 项"
@@ -800,13 +847,21 @@ extension PendingReview {
                 if !failures.isEmpty {
                     let alert = NSAlert()
                     alert.messageText = summary+"，未完成 \(failures.count) 项"
-                    alert.informativeText = failures.prefix(6).joined(separator:"\n") +
-                        (failures.count > 6 ? "\n另有 \(failures.count-6) 项" : "") +
-                        (permanent ? "\n文件夹可能只删除了部分内容，请重新核对。" : "\n未改用永久删除。")
+                    alert.informativeText = permanent ? "文件夹可能只删除了部分内容，请重新核对。" : "未改用永久删除。"
+                    let scroll = NSScrollView(frame:R(x:0,y:0,width:420,height:180))
+                    let details = NSTextView(frame:scroll.bounds)
+                    details.isEditable = false
+                    details.autoresizingMask = .width
+                    details.font = .systemFont(ofSize:13)
+                    details.textContainerInset = NSSize(width:6,height:6)
+                    details.string = failures.joined(separator:"\n\n")
+                    scroll.documentView = details
+                    scroll.hasVerticalScroller = true
+                    alert.accessoryView = scroll
                     alert.beginSheetModal(for:window)
                 }
                 map.footer.confirm(summary)
-                if !success.isEmpty || permanent {map.start(source,afterCleanup:true)}
+                map.start(source,afterCleanup:true)
             }
         }
     }

@@ -6,6 +6,11 @@ import AppKit
   unowned let workspace: Workspace
   private var listener: DispatchSourceRead?
   private var peers = [UUID: Int32]()
+  private struct Receipt {
+    let results: [UUID: Bool]
+    var refresh = "pending"
+  }
+  private var receipts = [UUID: Receipt]()
   private var grants = [UUID: Grant]()
   private var request: (UUID, NSAlert)?
   private var jobs = [UUID: AnalysisJob]()
@@ -25,7 +30,8 @@ import AppKit
   private(set) var problem: String?
   var running: Bool { listener != nil }
   var active: [(UUID, String)] {
-    grants.map { ($0.key, $0.value.root.name + ($0.value.names ? " · 含名称" : " · 仅统计")) }
+    receipts.keys.map { ($0, "仅保留本次处理回执") }
+      + grants.map { ($0.key, $0.value.root.name + ($0.value.names ? " · 含名称" : " · 仅统计")) }
   }
   init(_ w: Workspace) { workspace = w }
   @MainActor final class Grant {
@@ -37,6 +43,9 @@ import AppKit
     var follows = false
     var display = false
     var annotate = false
+    var propose = false
+    var results = false
+    var requests = [UUID: (args: [String: String], proposal: UUID)]()
     var nodes = [String: Node]()
     private var pages = [String: (Node, Int)]()
     init(root: Node, scan: UUID, names: Bool) {
@@ -167,7 +176,9 @@ import AppKit
       request = nil
       alert.window.sheetParent?.endSheet(alert.window, returnCode: .cancel)
     }
-    if grants.removeValue(forKey: id) != nil {
+    workspace.suggestions.removeOwner(id)
+    let hadReceipt = receipts.removeValue(forKey: id) != nil
+    if grants.removeValue(forKey: id) != nil || hadReceipt {
       refreshBadge()
       workspace.record("共享已结束")
       workspace.settings.refreshIfVisible()
@@ -218,6 +229,16 @@ import AppKit
     if tool == "orbit_status" {
       return reply(["version": Wire.version, "authorized": grants[id] != nil])
     }
+    if let receipt = receipts[id] {
+      guard tool == "orbit_proposal_status", let key = args["proposalID"] as? String,
+        let proposal = UUID(uuidString: key), let success = receipt.results[proposal]
+      else { return reply(Wire.error("ACCESS_EXPIRED")) }
+      if receipt.refresh == "pending" { return reply(["state": "refreshing"]) }
+      return reply([
+        "proposalID": key, "state": "closed", "outcome": success ? "completed" : "not_completed",
+        "refresh": receipt.refresh,
+      ])
+    }
     if tool == "orbit_job" || tool == "orbit_cancel" {
       guard let job = jobs[id], job.id == args["jobID"] as? String else {
         return reply(Wire.error("UNKNOWN_JOB"))
@@ -243,12 +264,17 @@ import AppKit
     }
     if let g = grants[id], workspace.scanID == g.scan {
       switch tool {
+      case "orbit_propose", "orbit_withdraw", "orbit_proposal_status":
+        return reply(proposal(id, g, tool, args))
       case "orbit_context", "orbit_selection": return reply(context(g, tool))
       case "orbit_find", "orbit_recent": return reply(analyze(id, g, args, date))
       case "orbit_present", "orbit_annotate", "orbit_clear_marks":
         return reply(display(id, g, tool, args))
       case "orbit_request_access":
-        return reply(["authorized": true, "names": g.names, "scopeID": g.scope])
+        return reply([
+          "authorized": true, "names": g.names, "scopeID": g.scope, "propose": g.propose,
+          "results": g.results,
+        ])
       default: return reply(g.reply(tool, args, date: date))
       }
     }
@@ -273,12 +299,16 @@ import AppKit
     let follow = NSButton(checkboxWithTitle: "持续跟随新的选择", target: nil, action: nil)
     let show = NSButton(checkboxWithTitle: "允许导航和展示筛选", target: nil, action: nil)
     let marks = NSButton(checkboxWithTitle: "允许临时高亮和标注", target: nil, action: nil)
+    let suggest = NSButton(checkboxWithTitle: "允许提交 AI 建议（匿名时仅限共享选区）", target: nil, action: nil)
+    let results = NSButton(checkboxWithTitle: "允许回传本连接建议的处理结果与刷新状态", target: nil, action: nil)
+    suggest.isEnabled = workspace.suggestions.enabled
+    results.isEnabled = suggest.isEnabled
     let chosen = selectedNodes(root)
     share.isEnabled = !chosen.isEmpty
     follow.isEnabled = prefs.bool(forKey: "OrbitFollow")
     show.isEnabled = prefs.bool(forKey: "OrbitShow")
     marks.isEnabled = prefs.bool(forKey: "OrbitMarks")
-    let options = NSStackView(views: [share, follow, show, marks])
+    let options = NSStackView(views: [share, follow, show, marks, suggest, results])
     options.alignment = .leading
     options.orientation = .vertical
     options.frame = R(origin: .zero, size: options.fittingSize)
@@ -299,12 +329,14 @@ import AppKit
       g.follows = follow.isEnabled && follow.state == .on
       g.display = show.isEnabled && show.state == .on
       g.annotate = marks.isEnabled && marks.state == .on
+      g.propose = suggest.isEnabled && suggest.state == .on && self.workspace.suggestions.enabled
+      g.results = g.propose && results.state == .on
       self.grants[id] = g
       self.refreshBadge()
       self.workspace.settings.refreshIfVisible()
       reply([
         "scopeID": g.scope, "names": g.names, "authorized": true, "follow": g.follows,
-        "display": g.display, "annotate": g.annotate,
+        "display": g.display, "annotate": g.annotate, "propose": g.propose, "results": g.results,
       ])
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self] in
@@ -319,7 +351,9 @@ extension Sharing {
       $0.value.scanToken == workspace.map.token && $0.value.state == "running"
     }?.key
     for id in Array(peers.keys) {
-      if id == owner {
+      if receipts[id]?.refresh == "pending" {
+        receipts[id]?.refresh = "complete"
+      } else if id == owner {
         jobs[id]?.state = "complete"
         grants.removeValue(forKey: id)
         if presenter == id { takeOver() }
@@ -468,8 +502,8 @@ extension Sharing {
   }
   func refreshBadge() {
     let m = workspace.map
-    m.agentBadge.isHidden = grants.isEmpty
-    let text = presenter == nil ? "共享中 · \(grants.count)" : "助手展示 · 接管"
+    m.agentBadge.isHidden = grants.isEmpty && receipts.isEmpty
+    let text = presenter == nil ? "共享中 · \(active.count)" : "助手展示 · 接管"
     m.agentBadge.title = text
     m.agentBadge.toolTip = active.map { $0.1 }.joined(separator: "\n") + "\n点击管理共享或接管展示"
     m.footer.restore.isHidden = original == nil
@@ -562,5 +596,73 @@ extension Sharing {
     revision = UUID().uuidString
     refreshBadge()
     return ["revision": revision, "loading": m.recent.loading]
+  }
+}
+
+extension Sharing {
+  func proposal(_ id: UUID, _ grant: Grant, _ tool: String, _ arguments: Object) -> Object {
+    let inbox = workspace.suggestions
+    guard grant.propose, inbox.enabled, grant.scan == workspace.scanID,
+      let args = arguments as? [String: String]
+    else { return Wire.error("PROPOSAL_NOT_GRANTED") }
+    func status(_ pid: UUID) -> Object {
+      let open = inbox.items.contains { $0.owner == id && $0.id == pid }
+      return ["proposalID": pid.uuidString, "state": open ? "pending" : "closed"]
+    }
+    if tool != "orbit_propose" {
+      guard let key = args["proposalID"], let pid = UUID(uuidString: key),
+        grant.requests.values.contains(where: { $0.proposal == pid })
+      else { return Wire.error("UNKNOWN_PROPOSAL") }
+      if tool == "orbit_withdraw" { inbox.discard([pid]) }
+      return status(pid)
+    }
+    guard let key = args["requestID"], let request = UUID(uuidString: key),
+      let token = args["node"], let node = grant.nodes[token], grant.root.contains(node),
+      let reason = args["reason"], let evidence = args["evidence"], let risk = args["risk"]
+    else { return Wire.error("OUT_OF_SCOPE") }
+    if let prior = grant.requests[request] {
+      return prior.args == args ? status(prior.proposal) : Wire.error("REQUEST_CONFLICT")
+    }
+    let selected = grant.follows ? selectedNodes(grant.root) : grant.selection
+    guard grant.names || selected.contains(where: { $0 === node }) else {
+      return Wire.error("SELECTION_REQUIRED")
+    }
+    guard grant.requests.count < 200 else { return Wire.error("SESSION_LIMIT") }
+    let item = Suggestion(
+      owner: id, scan: grant.scan, node: node, reason: reason, evidence: evidence, risk: risk)
+    guard inbox.add(item) else { return Wire.error("NOT_ELIGIBLE_OR_DUPLICATE") }
+    grant.requests[request] = (args, item.id)
+    return status(item.id)
+  }
+  // Retire scan authority before refreshing. The old connection can only poll its own receipts.
+  func finishReview(_ list: PendingList, success: Set<ObjectIdentifier>) {
+    var outcomes = [UUID: Bool]()
+    for entry in list.entries where entry.checked {
+      if let key = entry.proposal { outcomes[key] = success.contains(ObjectIdentifier(entry.node)) }
+    }
+    for id in Array(peers.keys) {
+      guard let g = grants[id], g.results else {
+        revoke(id)
+        continue
+      }
+      let owned = Set(g.requests.values.map(\.proposal))
+      let subset = outcomes.filter { owned.contains($0.key) }
+      guard !subset.isEmpty else {
+        revoke(id)
+        continue
+      }
+      if let job = jobs.removeValue(forKey: id) { cancel(job) }
+      grants.removeValue(forKey: id)
+      receipts[id] = Receipt(results: subset)
+    }
+    workspace.suggestions.clear()
+    original = nil
+    refreshBadge()
+    workspace.settings.refreshIfVisible()
+  }
+  func refreshFailed() {
+    for id in Array(receipts.keys) where receipts[id]?.refresh == "pending" {
+      receipts[id]?.refresh = "failed"
+    }
   }
 }

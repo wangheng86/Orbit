@@ -259,6 +259,9 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
           if !on { w.sharing.revokeAll() }
         }
       }
+      p.row(
+        "AI 建议 · " + (d.bool(forKey: "OrbitSuggest") ? "可授权" : "已关闭"),
+        p.button("清理设置…") { [unowned self] in show(6) })
       p.note("默认仅后台分析。每个连接都需单独授权。点击、滚动或按键可接管展示。助手无法改变清理勾选或执行清理。")
       p.divider()
       p.row(
@@ -286,6 +289,23 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
       }
       p.row("", p.button("断开全部并停止问答") { [unowned self] in w.disconnect() })
     case 6:
+      p.title("AI 建议")
+      p.toggle("允许添加建议并按连接授权", d.bool(forKey: "OrbitSuggest")) { [unowned self] on in
+        d.set(on, forKey: "OrbitSuggest")
+        if !on {
+          w.suggestions.clear()
+          w.sharing.revokeAll()
+        }
+        if w.map.panel.reviewing { w.map.panel.review.refreshSuggestions() }
+        render()
+      }
+      p.row(
+        "待审阅 · " + String(w.suggestions.items.count),
+        p.button("清空未采纳建议…") { [unowned self] in
+          confirm("清空未采纳的建议？", "人工列表和已采纳的项目保持不变。") { [unowned self] in w.suggestions.clear() }
+        })
+      p.note("建议不会自动勾选。人工父目录已覆盖的项目不能重复采纳。若建议目录包含人工子项，请先单独处理子项。关闭建议会断开共享。")
+      p.divider()
       p.title("只能由你在 Orbit 中确认")
       p.row("移入废纸篓", NSTextField(labelWithString: "按住 1.2 秒"))
       p.row("永久删除", NSTextField(labelWithString: "按住 2 秒"))
@@ -294,7 +314,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
       p.note("筛选视图中的文件夹包含未显示的内容。清理前请核对完整目录。AI 无法勾选、确认或执行这些操作。")
     case 7: developer()
     default:
-      p.title("Orbit 2.0 Alpha 1")
+      p.title("Orbit 2.0 Alpha 2")
       p.note("Apple Silicon · macOS 26 及以上\n诊断记录仅保留在内存中，最多 100 条，不记录问题、文件名或完整路径。")
       p.row(
         "最近活动", p.button("刷新") { [unowned self] in render() },
@@ -314,7 +334,8 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
             for k in [
               "OrbitAppearance", "OrbitChartTheme", "OrbitRankWidth", "OrbitTimeMetric",
               "OrbitOpenAtStart", "OrbitFileMode", "OrbitFocus", "OrbitEnabled", "OrbitMCP",
-              "OrbitAllowNames", "OrbitFollow", "OrbitShow", "OrbitMarks", "scanProtectedLocations",
+              "OrbitSuggest", "OrbitAllowNames", "OrbitFollow", "OrbitShow", "OrbitMarks",
+              "scanProtectedLocations",
             ] { d.removeObject(forKey: k) }
             styles.apply(0)
             themes.performActionForItem(at: 0)

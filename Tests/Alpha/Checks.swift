@@ -125,7 +125,10 @@ import AppKit
       let status = try await Task.detached { try reg.run(launch, ["status", "--json"]) }.value
       check(String(decoding: status, as: UTF8.self).contains("authorized"), "signed CLI")
       print("PASS signed status")
-      for key in ["OrbitShow", "OrbitMarks", "OrbitFollow"] { w.preferences.set(true, forKey: key) }
+      check(!w.suggestions.enabled, "proposals default off")
+      for key in ["OrbitShow", "OrbitMarks", "OrbitFollow", "OrbitSuggest", "OrbitAllowNames"] {
+        w.preferences.set(true, forKey: key)
+      }
       guard let script = ProcessInfo.processInfo.environment["ORBIT_TEST_MCP"] else { exit(3) }
       let process = Process()
       process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -145,6 +148,8 @@ import AppKit
         list.first { $0.title == "仅共享统计" }?.performClick(nil)
       }
       var restored = false
+      var second = false
+      var reviewed = false
       for _ in 0..<500 where process.isRunning {
         if !restored && FileManager.default.fileExists(atPath: marker.path) {
           check(map.realDirectory !== map.root, "presented folder")
@@ -152,8 +157,97 @@ import AppKit
           check(map.realDirectory === map.root && map.agentMark == nil, "restored")
           restored = true
         }
+        if restored && !second, let sheet = map.window?.attachedSheet {
+          func controls(_ view: NSView) -> [NSButton] {
+            view.subviews.flatMap { controls($0) } + ([view as? NSButton].compactMap { $0 })
+          }
+          let list = controls(sheet.contentView!)
+          for b in list where b.title.hasPrefix("允许") && b.isEnabled { b.state = .on }
+          check(list.contains { $0.title == "共享统计和名称" }, "name consent")
+          list.first { $0.title == "共享统计和名称" }?.performClick(nil)
+          second = true
+        }
+        if !reviewed
+          && FileManager.default.fileExists(atPath: marker.appendingPathExtension("review").path)
+        {
+          reviewed = true
+          let p = map.panel
+          let r = p.review
+          let v = r.suggestions
+          let sub = map.root.children.first { $0.name == "subfolder" }!
+          let child = sub.children[0]
+          check(
+            w.suggestions.items.count == 5 && p.pending.entries.isEmpty && !p.pending.canUndo,
+            "separate inbox")
+          p.pending.change([child], remove: false)
+          let version = p.pending.version
+          p.openPending()
+          map.start(base)
+          check(!map.scanning && p.reviewing, "rescan frozen")
+          r.sections.selectedSegment = 1
+          r.selectSection()
+          await wait(0.15)
+          check(
+            !v.isHidden && v.rows.count == 5 && r.trash.isHidden && r.alternate.isHidden, "review")
+          v.table.selectRowIndexes([0], byExtendingSelection: false)
+          check(!v.accept.isEnabled && p.pending.conflict(sub) != nil, "parent blocked")
+          do {
+            try await w.suggestions.adopt([v.rows[0].id], version: version)
+            check(false, "conflict")
+          } catch {}
+          v.table.selectRowIndexes([1, 2], byExtendingSelection: false)
+          check(
+            v.accept.isEnabled && p.pending.checked.count == 1 && p.pending.checked[0] === child,
+            "manual checks preserved")
+          shot(map.window!, "p5-review")
+          try Data().write(to: marker.appendingPathExtension("busy"))
+          for _ in 0..<200
+          where !FileManager.default.fileExists(
+            atPath: marker.appendingPathExtension("tested").path)
+          { await wait(0.02) }
+          v.accept.performClick(nil)
+          await wait(0.2)
+          guard let sheet = map.window?.attachedSheet else {
+            check(false, "adoption preview")
+            return
+          }
+          shot(sheet, "p5-adopt")
+          map.window!.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+          await wait(0.5)
+          check(
+            p.pending.entries.count == 3 && p.pending.checked.count == 1
+              && w.suggestions.items.count == 3, "unchecked adoption " + v.hint.stringValue)
+          var copy = p.pending
+          copy.toggle(1)
+          copy.change([item], remove: true)
+          copy.undo()
+          check(copy.checked.count == 1 && copy.contains(item), "undo cannot recheck")
+          copy.undo()
+          check(copy.entries.count == 1 && copy.checked.first === child, "atomic batch undo")
+          r.sections.selectedSegment = 0
+          r.selectSection()
+          shot(map.window!, "p5-manual")
+          p.pending.toggle(1)
+          p.pending.toggle(2)
+          let success: Set<ObjectIdentifier> = [ObjectIdentifier(child), ObjectIdentifier(item)]
+          w.sharing.finishReview(p.pending, success: success)
+          p.pending.finish(success)
+          check(
+            p.pending.checked.isEmpty && p.pending.entries.count == 1 && !p.pending.canUndo,
+            "failed item reset")
+          map.start(base, afterCleanup: true)
+          for _ in 0..<150 where map.scanning { await wait(0.02) }
+          check(
+            p.pending.entries.count == 1 && p.pending.checked.isEmpty
+              && w.suggestions.items.isEmpty, "rescan")
+          p.pending = PendingList()
+          p.refreshPending()
+          print(
+            "PASS P5 native review, overlap, unchecked adoption, undo, partial outcomes and rescan")
+        }
         await wait(0.03)
       }
+      check(reviewed, "P5 review started")
       check(restored, "takeover")
       if process.isRunning {
         process.terminate()
@@ -162,6 +256,54 @@ import AppKit
       check(process.terminationStatus == 0 && w.sharing.active.isEmpty, "session ended")
       check(
         map.panel.pending.entries.isEmpty && map.agentMark == nil, "no staged or remaining targets")
+      let node = map.root.children.first { $0.name == "item-7" }!
+      check(
+        !Suggestion.eligible(map.root, root: map.root)
+          && !Suggestion.eligible(item, root: map.root), "root and stale nodes")
+      let p = map.panel
+      let g = Sharing.Grant(root: map.root, scan: w.scanID, names: false)
+      let owner = UUID()
+      let handle = UUID().uuidString
+      g.nodes[handle] = node
+      g.selection = [node]
+      let args = [
+        "node": handle, "requestID": UUID().uuidString, "reason": "reason", "evidence": "evidence",
+        "risk": "risk",
+      ]
+      check(w.sharing.proposal(owner, g, "orbit_propose", args)["error"] != nil, "grant required")
+      g.propose = true
+      let proposed = w.sharing.proposal(owner, g, "orbit_propose", args)
+      check(proposed["proposalID"] != nil && w.suggestions.items.count == 1, "explicit selection")
+      let foreign = Sharing.Grant(root: map.root, scan: w.scanID, names: true)
+      foreign.propose = true
+      check(
+        w.sharing.proposal(
+          UUID(), foreign, "orbit_withdraw", ["proposalID": proposed["proposalID"]!])["error"] != nil,
+        "foreign withdrawal")
+      w.sharing.revoke(owner)
+      check(w.suggestions.items.isEmpty, "revoke")
+      w.questions.present(node, total: node.size, count: 1)
+      w.questions.history = "测试回答"
+      w.questions.addSuggestion()
+      w.questions.window.orderOut(nil)
+      check(w.suggestions.items.count == 1, "local question")
+      let key = w.suggestions.items[0].id
+      let replaced = base.appendingPathComponent("item-7")
+      try FileManager.default.moveItem(at: replaced, to: base.appendingPathComponent("moved"))
+      try Data([1]).write(to: replaced)
+      p.openPending()
+      p.review.sections.selectedSegment = 1
+      p.review.selectSection()
+      do {
+        try await w.suggestions.adopt([key], version: p.pending.version)
+        check(false, "replaced target accepted")
+      } catch CleanupTarget.Rejection.changed {}
+      check(p.pending.entries.isEmpty && w.suggestions.items.count == 1, "changed item not staged")
+      w.suggestions.clear()
+      p.closePending()
+      print(
+        "PASS P5 explicit selection, foreign withdrawal, revocation, local question, stale scan, replacement"
+      )
       if ProcessInfo.processInfo.environment["ORBIT_TEST_UI_ONLY"] == "1" {
         w.disconnect()
         print("PASS all")

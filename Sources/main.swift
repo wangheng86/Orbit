@@ -327,6 +327,7 @@ final class MapView:NSView, NSToolbarDelegate {
     }
     func cancelScan() {
         guard let job else {return}
+        workspace.sharing.refreshFailed()
         cancellation?.cancel()
         job.cancel()
         token = UUID()
@@ -337,7 +338,7 @@ final class MapView:NSView, NSToolbarDelegate {
         syncUI()
     }
     func start(_ selected:URL,afterCleanup:Bool = false) {
-        guard !scanning,!panel.cleaning else {return}
+        guard !scanning,!panel.cleaning,afterCleanup || !panel.reviewing else {return}
         panel.closePending()
         recent.cancel()
         welcome.finish()
@@ -428,6 +429,7 @@ final class MapView:NSView, NSToolbarDelegate {
                         print("bulk",snapshot.stats.batches,"fallback",snapshot.stats.fallback)
                     }
                 case .failure(let error):
+                    self.workspace.sharing.refreshFailed()
                     self.status = "扫描失败 · " + error.localizedDescription
                     self.detail = error.localizedDescription
                 }
@@ -1507,6 +1509,21 @@ if CommandLine.arguments.contains("--check") {
         }
         for permanent in [false,true] {
             let button = permanent ? review.alternate : review.trash
+            button.performClick(nil)
+            guard let invalidated = review.confirmation else {expect(false);exit(1)}
+            let stale = invalidated.hold
+            stale.performClick(nil)
+            let repeated = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:invalidated.windowNumber,context:nil,characters:" ",charactersIgnoringModifiers:" ",isARepeat:true,keyCode:49)!
+            stale.keyDown(with:repeated)
+            expect(stale.phase == .idle && !invalidated.confirmed)
+            stale.mouseDown(with:selectEvent(.leftMouseDown,0))
+            stale.advance(stale.started+stale.duration+0.01)
+            // Even a change that restores the identical selection invalidates the sheet.
+            ranking.pending.toggle(0)
+            ranking.pending.toggle(0)
+            stale.advance(stale.started+0.17)
+            settleSheet()
+            expect(invalidated.confirmed && review.checkedActions == (permanent ? [false] : []))
             button.performClick(nil)
             guard let first = review.confirmation else {expect(false);exit(1)}
             expect(first.hold.permanent == permanent && !first.confirmed)

@@ -28,6 +28,11 @@ enum Wire {
     "orbit_annotate":
       "Highlight one node with a short untrusted note. Requires presentation and annotation permission.",
     "orbit_clear_marks": "Clear your own temporary mark.",
+    "orbit_propose":
+      "Submit one suggestion for human review only. Requires proposal permission and names or an explicitly shared selection. Use a fresh UUID requestID per suggestion and reuse it on retries. Supply reason, evidence and risk. Never changes checkmarks.",
+    "orbit_proposal_status":
+      "Check your own proposal. Closed does not imply action. Results require separate consent and a completed refresh attempt.",
+    "orbit_withdraw": "Withdraw your own open proposal. Cannot change the user's list.",
     "orbit_disconnect": "Revoke this session.",
   ]
   static func error(_ code: String) -> Object { ["error": code] }
@@ -40,7 +45,9 @@ enum Wire {
     case "orbit_present":
       return ["node", "ranking", "mode", "days", "minimum", "groupCount", "revision"]
     case "orbit_annotate": return ["node", "text", "revision"]
-    case "orbit_job", "orbit_cancel": return ["jobID"]
+    case "orbit_propose": return ["requestID", "node", "reason", "evidence", "risk"]
+    case "orbit_proposal_status", "orbit_withdraw": return ["proposalID"]
+    case "orbit_cancel", "orbit_job": return ["jobID"]
     default: return []
     }
   }
@@ -50,7 +57,9 @@ enum Wire {
     case "orbit_recent": return ["mode"]
     case "orbit_present": return ["revision"]
     case "orbit_annotate": return ["node", "text", "revision"]
-    case "orbit_job", "orbit_cancel": return ["jobID"]
+    case "orbit_propose": return ["requestID", "node", "reason", "evidence", "risk"]
+    case "orbit_proposal_status", "orbit_withdraw": return ["proposalID"]
+    case "orbit_cancel", "orbit_job": return ["jobID"]
     default: return []
     }
   }
@@ -62,7 +71,7 @@ enum Wire {
     case "minimum": return ["type": "integer", "minimum": 0]
     case "mode": return ["type": "string", "enum": ["all", "added", "changed", "busy", "small"]]
     case "ranking": return ["type": "string", "enum": ["files", "level"]]
-    case "text", "query": return ["type": "string", "maxLength": 200]
+    case "text", "query", "reason", "evidence", "risk": return ["type": "string", "maxLength": 200]
     default: return ["type": "string", "format": "uuid"]
     }
   }
@@ -83,7 +92,9 @@ enum Wire {
           return false
         }
       } else {
-        guard let s = v as? String, !s.isEmpty, s.utf8.count <= 800, s.count <= 200,
+        guard let s = v as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          !s.unicodeScalars.contains(where: { $0.properties.isBidiControl }), s.utf8.count <= 800,
+          s.count <= 200,
           s.rangeOfCharacter(from: .controlCharacters) == nil
         else { return false }
         if let options = rule["enum"] as? [String], !options.contains(s) { return false }

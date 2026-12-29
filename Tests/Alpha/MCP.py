@@ -1,6 +1,7 @@
 """Drive the signed test helper over stdio; consent happens in the debug test host."""
 
 import json
+import uuid
 import subprocess
 import sys
 import pathlib
@@ -111,7 +112,80 @@ try:
     assert (
         call("present", revision=ctx["revision"])["error"] == "PRESENTATION_NOT_GRANTED"
     )
+
+    def proposal(node):
+        return dict(
+            requestID=str(uuid.uuid4()),
+            node=node,
+            reason="占用较大，建议核实来源",
+            evidence="仅来自扫描统计",
+            risk="可能影响应用运行，需人工核查",
+        )
+
+    assert grant["propose"]
+    args = proposal(folder["node"])
+    assert call("propose", **args)["error"] == "SELECTION_REQUIRED"
+    for command in [
+        "adopt",
+        "check",
+        "confirm",
+        "trash",
+        "remove",
+        "execute",
+        "delete",
+    ]:
+        assert "error" in rpc("tools/call", name="orbit_" + command, arguments={})
+    for field in ["path", "checked", "action", "permanent", "confirm", "hold"]:
+        assert "error" in rpc(
+            "tools/call", name="orbit_propose", arguments={**args, field: True}
+        )
     assert call("disconnect")["disconnected"]
+    rpc("initialize", protocolVersion="2025-06-18")
+    time.sleep(1.1)
+    grant = call("request_access")
+    assert grant["names"] and grant["propose"] and grant["results"], grant
+    assert call("propose", **args)["error"] == "OUT_OF_SCOPE"
+    nodes = {i["name"]: i["node"] for i in call("children")["items"]}
+    withdrawn = call("propose", **proposal(nodes["item-9"]))
+    assert call("withdraw", proposalID=withdrawn["proposalID"])["state"] == "closed"
+    ids = []
+    for key in ["subfolder", "OrbitDemo.disk", "item-0", "item-1", "item-2"]:
+        request = proposal(nodes[key])
+        value = call("propose", **request)
+        assert value.get("state") == "pending", value
+        assert call("propose", **request) == value
+        assert (
+            call("propose", **{**request, "risk": "different"})["error"]
+            == "REQUEST_CONFLICT"
+        )
+        ids.append(value["proposalID"])
+    assert (
+        call("proposal_status", proposalID=str(uuid.uuid4()))["error"]
+        == "UNKNOWN_PROPOSAL"
+    )
+    marker = pathlib.Path(sys.argv[2])
+    marker.with_suffix(".review").touch()
+    for _ in range(400):
+        if marker.with_suffix(".busy").exists():
+            break
+        time.sleep(0.02)
+    assert call("withdraw", proposalID=ids[1])["error"] == "UI_BUSY"
+    assert call("scan")["error"] == "UI_BUSY"
+    assert call("propose", **proposal(nodes["item-3"]))["error"] == "UI_BUSY"
+    marker.with_suffix(".tested").touch()
+    for _ in range(400):
+        result = call("proposal_status", proposalID=ids[1])
+        if "outcome" in result:
+            break
+        time.sleep(0.02)
+    assert result == dict(
+        proposalID=ids[1], state="closed", outcome="completed", refresh="complete"
+    ), result
+    assert call("proposal_status", proposalID=ids[2])["outcome"] == "not_completed"
+    assert call("proposal_status", proposalID=ids[3])["error"] == "ACCESS_EXPIRED"
+    assert call("summary")["error"] == "ACCESS_EXPIRED"
+    assert call("disconnect")["disconnected"]
+    print("PASS P5 permission, idempotency, freeze, scoped receipts")
     print(
         "PASS MCP, access, metadata, pages, async ranking, recent, highlight, stale view, disconnect"
     )

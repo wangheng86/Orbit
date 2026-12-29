@@ -23,7 +23,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Orbit Alpha</string>
 <key>CFBundleIconFile</key><string>Orbit.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>29</string>
+<key>CFBundleVersion</key><string>30</string>
 <key>CFBundleShortVersionString</key><string>2.0.0</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -48,7 +48,7 @@ for executable in "$bin/"*; do
   [[ $(xcrun lipo -archs "$executable") == arm64 ]]
   [[ $(xcrun vtool -show-build "$executable" | awk '/minos/{print $2}') == 26.0 ]]
 done
-name=Orbit-2.0.0-alpha.1-macOS-arm64.zip
+name=Orbit-2.0.0-alpha.2-macOS-arm64.zip
 ditto -ck --sequesterRsrc --keepParent "$app" "$out/$name"
 for entry in Info.plist Resources/Orbit.icns; do
   unzip -p "$out/$name" "Orbit Alpha.app/Contents/$entry" | cmp - "$app/Contents/$entry"

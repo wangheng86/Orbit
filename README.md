@@ -31,20 +31,32 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 **扫描只读取目录和文件元数据。** 扫描和加入列表不会更改文件。**在「待清理」中确认后会真实移动或删除文件。** 扫描结果和列表保存在内存中，退出后清空。
 
-## Orbit 2.0 Alpha 1
+## Orbit 2.0 Alpha 2
 
-[下载预发布版](https://github.com/wangheng86/Orbit/releases/tag/v2.0.0-alpha.1) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
+[下载预发布版](https://github.com/wangheng86/Orbit/releases/tag/v2.0.0-alpha.2) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
 
-适用于 Apple Silicon、macOS 26 及以上。下载 ZIP，解压后把 **Orbit Alpha.app** 拖入「应用程序」再配置连接。可与 1.0 并存。使用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。请核对随附的 SHA-256。
+本次新增「待清理 → AI 建议」。可以从应用内问答保存建议，也可以让 MCP 助手提交建议。建议默认关闭，采纳后仍未勾选。
 
-### 在另一台 Mac 上试用
+适用于 Apple Silicon、macOS 26 及以上。请下载 ZIP 并核对随附 SHA-256。退出旧版 Orbit Alpha，将解压后的 **Orbit Alpha.app** 放入「应用程序」，替换 Alpha 1。可与 Orbit 1.0 并存。使用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。升级后请重启已有 MCP 客户端，让它重新读取工具列表。
 
-1. 用 ⌘, 打开「设置 → AI 助手」，检测本机助手或添加兼容 Chat Completions 的模型服务。使用 LM Studio 时请先启动本地服务并加载模型。
-2. 扫描一个测试目录，选择大文件按 ⇧⌘I。可勾选「目录片段与应用线索」帮助判断归属。逐次预览，确认后才发送。Orbit 不发送文件正文。模型判断需要人工核实。
-3. 要让客户端查询 Orbit，在「AI 协作」启用协作和本机访问请求，再到「开发者」注册 Codex、复制 MCP 配置或安装 CLI。保持 Orbit 打开。可让助手先调用 `orbit_request_access`，再查询占用最大的文件。
-4. 仅批准自己发起的请求。授权包含当前目录的整个扫描子树，默认隐藏名称。允许展示后可查看筛选、导航和标注，点击或滚动即可接管。在「隐私与安全」撤权。
+### 试用建议审阅
 
-**清理始终由用户在 Orbit 内审阅并长按确认。** CLI 和 MCP 均无移入废纸篓、永久删除或代为确认的接口。外部助手自身已有的系统权限由其运行环境管理。
+1. 在「设置 → AI 协作」启用协作，到「清理」打开「允许添加建议并按连接授权」。扫描一个测试目录。
+2. **应用内问答**　在「AI 助手」配置服务，选中文件按 ⇧⌘I，获得回答后点击「加入 AI 建议」。
+3. **外部助手**　启用本机访问请求，在「开发者」配置 MCP。让助手申请访问，只批准自己发起的请求，并单独勾选「允许提交 AI 建议」。仅共享统计时还须明确共享选区，助手才能针对选中的项目提议。共享名称则会暴露所授权目录树内的名称。
+4. 打开「待清理 → AI 建议」，按 ⌘ 多选，核对完整路径、目录影响、依据和风险。遇到父子冲突时请分开处理。点击「采纳到人工列表」后，回到「人工」查看勾选状态。**测试到这里即可，无需实际清理。**
+
+**安全边界**　建议不计入人工合计。Orbit 没有向助手提供采纳、勾选或处置接口。移入废纸篓须在 Orbit 内持续按住 1.2 秒，永久删除须按住 2 秒。确认期间列表变化会使本次确认失效。外部助手自身的系统权限由其运行环境管理。
+
+撤权、连接断开或重新扫描后，相关未采纳建议失效。断开不会移除已采纳的人工条目。处理结果需在授权时另行勾选，仅返回本连接已采纳且实际参与处理的建议结果和刷新状态，不包含其他项目或废纸篓路径。
+
+### 给 MCP 助手的示例
+
+> 请用 Orbit 申请访问我正在查看的测试目录。只分析我明确共享的选择，最多给三条建议，每条说明理由、证据和风险。遇到权限不足就停下。不要使用 Shell 或其他文件工具。
+
+通过 `orbit_request_access` 获取授权后，用 `orbit_selection` 获取目标。每个 `orbit_propose` 请求需包含 `node`、`requestID`（新的 UUID）、`reason`、`evidence`、`risk`。后三项各限 200 字符、单行。重试时保持参数和请求 ID 一致。每个连接最多保留 50 条待审建议，最多接收 200 个不同请求。
+
+`orbit_proposal_status` 和 `orbit_withdraw` 使用返回的 `proposalID`。审阅期间外部修改、展示、重扫会返回 `UI_BUSY`，不会排队执行。状态 `closed` 只表示建议已关闭。获准的处理回执包含 `outcome` 和 `refresh`，刷新后需重新连接才能查询扫描数据。连续约两分钟没有请求时本机连接可能超时，建议在断开前完成审阅。
 
 ### Alpha 限制
 
@@ -158,7 +170,7 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前分支版本为 **2.0.0-alpha.1**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前分支版本为 **2.0.0-alpha.2**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
 git clone --branch alpha/2.0 https://github.com/wangheng86/Orbit.git

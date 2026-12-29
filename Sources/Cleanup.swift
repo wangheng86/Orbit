@@ -109,8 +109,21 @@ struct CleanupTarget {
         }
     }
 
+    // Read-only route check before adopting a suggestion. Execution still walks every child.
+    func verifyIdentity() throws {
+        defer {withExtendedLifetime(owner) {}}
+        var fd = try directory(open(base.path,(flags & ~O_NOFOLLOW) | O_NOFOLLOW_ANY),route[0])
+        defer {close(fd)}
+        for dir in route.dropFirst().dropLast() {
+            let next = try directory(openat(fd,dir.name,flags),dir)
+            close(fd)
+            fd = next
+        }
+        try walk(route.last!,parent:fd,erase:false)
+    }
+
     @discardableResult func apply(permanent:Bool) throws ->URL? {
-        guard !CommandLine.arguments.contains("--check") else {throw Rejection.protected}
+        guard !CommandLine.arguments.contains("--check"),!CommandLine.arguments.contains("--alpha-check") else {throw Rejection.protected}
         defer {withExtendedLifetime(owner) {}}
         var fd = try directory(open(base.path,(flags & ~O_NOFOLLOW) | O_NOFOLLOW_ANY),route[0])
         defer {close(fd)}
