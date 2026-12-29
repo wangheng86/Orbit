@@ -16,14 +16,13 @@ final class Storage {
     let cutoff:UInt32
     // Projections borrow names from the original scan, never from the journal.
     let original:Storage?
-    let countsEvents:Bool
-    let smallGroups:Bool
-    init(_ handle:UnsafeMutableRawPointer,cutoff:UInt32,original:Storage? = nil,countsEvents:Bool = false,smallGroups:Bool = false) {
+    enum Report {case space,changedFiles,events,smallGroups}
+    let report:Report
+    init(_ handle:UnsafeMutableRawPointer,cutoff:UInt32,original:Storage? = nil,report:Report = .space) {
         self.handle = handle
         self.cutoff = cutoff
         self.original = original
-        self.countsEvents = countsEvents
-        self.smallGroups = smallGroups
+        self.report = report
     }
     deinit {orbit_release(handle)}
 }

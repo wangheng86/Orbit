@@ -101,9 +101,15 @@ final class Node {
         }
         return folder
     }
-    var countsEvents:Bool {storage?.countsEvents ?? (groupStart != nil && parent?.countsEvents == true)}
-    var smallGroups:Bool {storage?.smallGroups ?? (groupStart != nil && parent?.smallGroups == true)}
-    var directoryReport:Bool {countsEvents || smallGroups}
+    private var report:Storage.Report {
+        storage?.report ?? (groupStart != nil ? parent?.report ?? .space : .space)
+    }
+    var countsEvents:Bool {report == .events}
+    var countsFiles:Bool {report == .changedFiles}
+    var smallGroups:Bool {report == .smallGroups}
+    var directoryReport:Bool {report != .space}
+    var countName:String {countsFiles ? "变动文件数" : "事件数"}
+    var tallyHint:String {countsFiles || countsEvents ? "连续拖选多项，查看合计"+countName : "连续拖选多项，查看合计占用"}
     var summaryRow:Bool {directoryReport && !folder && groupStart == nil}
     var smallCount:UInt64 {
         guard smallGroups,let storage else {return 0}
@@ -111,7 +117,13 @@ final class Node {
         guard let directory else {return 0}
         return orbit_small_count(storage.handle,directory,summaryRow ? 1 : 0)
     }
-    func formatted(_ amount:Int)->String {countsEvents ? amount.formatted()+" 次" : bytes(amount)}
+    func formatted(_ amount:Int)->String {
+        switch report {
+        case .changedFiles:return amount.formatted()+" 个"
+        case .events:return amount.formatted()+" 次"
+        case .space,.smallGroups:return bytes(amount)
+        }
+    }
     var amount: String { note ?? formatted(size) }
     var created:Date? {timestamp(record.created)}
     var modified:Date? {timestamp(record.modified)}

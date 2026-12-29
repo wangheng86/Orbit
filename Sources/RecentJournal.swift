@@ -18,13 +18,13 @@ enum RecentMode:Int32,CaseIterable {
         case .all:return "返回原始扫描结果"
         case .added:return "按创建时间筛选，统计现存文件占用。可选用系统创建事件补充。"
         case .changed:return "按创建或修改时间筛选，按当前占用排序。可选用系统事件补充。"
-        case .busy:return "按创建、移除、重命名和内容修改事件排行。筛选大小时仅统计能匹配的现存文件，不限大小时也计入已移除项。"
+        case .busy:return "按创建或修改时间统计现存文件，每个文件计一次。手动核对时可切换为系统事件数。"
         case .small:return "只用本次扫描识别小文件集中的目录，按占用排序，每个文件只归入一个组。"
         }
     }
 }
 extension RecentMode {
-    var fileView:Bool {self == .added || self == .changed}
+    var canVerify:Bool {self == .added || self == .changed || self == .busy}
     var defaultDays:Int {self == .changed ? 30 : 7}
     var defaultMinimum:Int64 {self == .changed ? 100_000_000 : 1_000_000}
 }
@@ -34,7 +34,7 @@ struct RecentFilter:Equatable {
     var minimum:Int64
     var groupCount:Int
     var verify:Bool
-    var needsLog:Bool {mode == .busy || (mode.fileView && verify)}
+    var needsLog:Bool {verify && mode.canVerify}
     init(mode:RecentMode,days:Int? = nil,minimum:Int64? = nil,groupCount:Int = 1000,verify:Bool = false) {
         self.mode = mode
         self.days = days ?? mode.defaultDays
@@ -107,7 +107,6 @@ final class RecentJournal {
     private let title:String
     private let url:URL
     let asOf:Date
-    private let end:UInt64
     private var cache:Index?
     private final class Index {
         let handle:UnsafeMutableRawPointer
@@ -123,14 +122,13 @@ final class RecentJournal {
         }
         deinit {orbit_index_release(handle)}
     }
-    init?(root:Node,url:URL,asOf:Date = Date(),end:UInt64 = FSEventsGetCurrentEventId()) {
+    init?(root:Node,url:URL,asOf:Date = Date()) {
         guard let storage = root.storage,storage.original == nil else {return nil}
         original = storage
         entry = root.entry
         title = root.name
         self.url = url
         self.asOf = asOf
-        self.end = end
     }
     private func volume()->(dev_t,String)? {
         var st = stat(),fs = statfs()
@@ -152,11 +150,11 @@ final class RecentJournal {
         func cutoff(_ days:Int)->UInt32 {
             UInt32(Calendar.current.date(byAdding:.day,value:-days,to:asOf)?.timeIntervalSince1970 ?? now-Double(days)*86400)
         }
-        return OrbitWindowBounds(day:0,week:0,month:0,end:end,one:cutoff(1),seven:cutoff(7),thirty:cutoff(30),now:UInt32(now))
+        return OrbitWindowBounds(day:0,week:0,month:0,end:0,one:cutoff(1),seven:cutoff(7),thirty:cutoff(30),now:UInt32(now))
     }
     // Only the serial history queue touches the cache. A metadata query can
     // run independently while the user visits another view during a replay.
-    private func load(_ filter:RecentFilter,task:Operation,preview:((Node)->Void)?,
+    private func load(_ filter:RecentFilter,task:Operation,
                       update:@escaping(Int64)->Void)->Index? {
         let days = filter.days
         let floor:Int64 = filter.mode == .busy ? 1_000_000 : min(filter.minimum,1_000_000)
@@ -174,6 +172,9 @@ final class RecentJournal {
         }
         let one = boundary(1),seven = boundary(7),thirty = boundary(30)
         var bounds = dates()
+        // Resolve the upper bound only on explicit verification. Normal
+        // scans and filter changes never ask FSEvents for an event ID.
+        bounds.end = boundary(0)
         bounds.day = one
         bounds.week = seven
         bounds.month = thirty
@@ -185,23 +186,10 @@ final class RecentJournal {
             available -= 1
             start = boundary(available)
         }
-        guard start>0,start<=end,!task.isCancelled else {return index}
+        guard start>0,start<=bounds.end,!task.isCancelled else {return index}
         index.allDirectories = filter.mode == .busy || floor == 0
         orbit_select_candidates(index.handle,floor,index.allDirectories ? 1 : 0)
-        var nextFrame = 0.0
-        let replay = Replay(index.handle) { [self] count in
-            update(count)
-            // Called on the event stream's serial queue between batches. The
-            // published tree owns its own arena and never borrows mutable facts.
-            guard let preview,filter.mode == .busy,!task.isCancelled else {return}
-            let now = ProcessInfo.processInfo.systemUptime
-            guard now >= nextFrame else {return}
-            nextFrame = now+1
-            if let part = project(filter,index:index,task:task),part.size>0 {
-                preview(part)
-                nextFrame = now+3
-            }
-        }
+        let replay = Replay(index.handle,update:update)
         guard replay.read(device:device,path:path,start:start,task:task) else {
             if task.isCancelled {return nil}
             // Never present an interrupted prefix as a complete query.
@@ -217,14 +205,25 @@ final class RecentJournal {
         guard !task.isCancelled else {return nil}
         var projected = OrbitEntry()
         let minimum = filter.mode == .small ? Int64(filter.groupCount) : filter.minimum
-        guard let handle = orbit_project(index.handle,filter.mode.rawValue,Int32(filter.days),minimum,
+        let report:Storage.Report
+        let projection:Int32
+        switch filter.mode {
+        case .busy:
+            let events = filter.needsLog && index.coverage>0
+            report = events ? .events : .changedFiles
+            projection = Int32(events ? OrbitDirectoryEvents : OrbitDirectoryFiles)
+        case .all,.added,.changed,.small:
+            report = filter.mode == .small ? .smallGroups : .space
+            projection = filter.mode.rawValue
+        }
+        guard let handle = orbit_project(index.handle,projection,Int32(filter.days),minimum,
             original.cutoff,{ptr in
                 Unmanaged<Operation>.fromOpaque(ptr!).takeUnretainedValue().isCancelled ? 1 : 0
             },Unmanaged.passUnretained(task).toOpaque(),&projected) else {return nil}
-        let storage = Storage(handle,cutoff:original.cutoff,original:original,countsEvents:filter.mode == .busy,smallGroups:filter.mode == .small)
+        let storage = Storage(handle,cutoff:original.cutoff,original:original,report:report)
         return Node(projected,storage,title)
     }
-    func query(_ filter:RecentFilter,task:Operation,preview:((Node)->Void)? = nil,
+    func query(_ filter:RecentFilter,task:Operation,
                update:@escaping(Int64)->Void = {_ in})->RecentResult? {
         guard !task.isCancelled,filter.mode != .all else {return nil}
         if !filter.needsLog {
@@ -232,11 +231,11 @@ final class RecentJournal {
             guard let result = project(filter,index:metadata,task:task) else {return nil}
             return RecentResult(root:result,notice:nil)
         }
-        guard let index = load(filter,task:task,preview:preview,update:update),
+        guard let index = load(filter,task:task,update:update),
               let result = project(filter,index:index,task:task) else {return nil}
         let notice:String?
         if index.coverage == 0 {
-            notice = filter.mode == .busy ? "事件历史不可用" : "仅按扫描时间戳"
+            notice = "日志不可用，按文件时间"
         } else if index.partial {notice = "事件可能缺失"}
         else if index.coverage < filter.days {notice = "事件仅覆盖近 \(index.coverage) 天"}
         else {notice = nil}

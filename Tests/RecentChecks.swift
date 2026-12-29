@@ -32,7 +32,7 @@ import CoreServices
         func project(_ mode:RecentMode,_ days:Int,_ minimum:Int = 0)->Node {
             var result = OrbitEntry()
             let owner = orbit_project(index,mode.rawValue,Int32(days),Int64(minimum),storage.cutoff,nil,nil,&result)!
-            return Node(result,Storage(owner,cutoff:storage.cutoff,original:storage,countsEvents:mode == .busy,smallGroups:mode == .small),root.name)
+            return Node(result,Storage(owner,cutoff:storage.cutoff,original:storage,report:mode == .busy ? .events : mode == .small ? .smallGroups : .space),root.name)
         }
         precondition(project(.added,30).size == a.size)
         precondition(project(.changed,1).size == a.size)
@@ -71,7 +71,7 @@ import CoreServices
         let filter = RecentFilter(mode:.added)
         precondition(filter.minimum == 1_000_000 && filter.days == 7 && !filter.needsLog)
         precondition(RecentFilter(mode:.changed).days == 30 && RecentFilter(mode:.changed).minimum == 100_000_000)
-        precondition(RecentFilter(mode:.busy).needsLog && RecentFilter(mode:.busy).minimum == 1_000_000)
+        precondition(!RecentFilter(mode:.busy).needsLog && RecentFilter(mode:.busy).minimum == 1_000_000)
         precondition(!RecentFilter(mode:.small).needsLog)
         let cancelled = Operation()
         cancelled.cancel()
@@ -95,14 +95,39 @@ import CoreServices
                 precondition(noLog.notice != nil && result.root.size == noLog.root.size)
             }
         }
-        let empty = fallback.query(RecentFilter(mode:.busy),task:Operation())!
-        precondition(empty.notice != nil && empty.root.size == 0)
+        for days in [1,7,30] {
+            for minimum:Int64 in [0,1_000_000,10_000_000] {
+                let busyFilter = RecentFilter(mode:.busy,days:days,minimum:minimum)
+                let current = fallback.query(busyFilter,task:Operation()) {_ in fatalError("默认活跃目录不应读取事件")}!
+                let cutoff = Calendar.current.date(byAdding:.day,value:-days,to:fallback.asOf)!
+                let expected = leaves.filter { item in
+                    item.size >= minimum && [item.created,item.modified].compactMap{$0}.contains{
+                        $0.timeIntervalSince1970 >= floor(cutoff.timeIntervalSince1970) && $0 <= fallback.asOf
+                    }
+                }
+                precondition(current.notice == nil && current.root.countsFiles && current.root.size == expected.count)
+                let list = FileRanking(current.root)
+                list.load(10000)
+                let expectedGroups = Dictionary(grouping:expected,by:{$0.parent!.entry.fileID})
+                precondition(list.rows.count == expectedGroups.count)
+                precondition(list.rows.allSatisfy{$0.summaryRow && $0.size == expectedGroups[$0.parent!.entry.fileID]?.count})
+                precondition(list.rows.map(\.size).reduce(0,+) == current.root.size)
+                var verify = busyFilter
+                verify.verify = true
+                precondition(verify.needsLog)
+                let unavailable = fallback.query(verify,task:Operation())!
+                precondition(unavailable.notice != nil && unavailable.root.countsFiles && unavailable.root.size == expected.count)
+            }
+        }
         let journal = RecentJournal(root:root,url:url)!
-        let live = journal.query(RecentFilter(mode:.busy,days:1),task:Operation())!
-        let all = journal.query(RecentFilter(mode:.busy,days:1,minimum:0),task:Operation(),update:{
+        let live = journal.query(RecentFilter(mode:.busy,days:1,verify:true),task:Operation())!
+        let all = journal.query(RecentFilter(mode:.busy,days:1,minimum:0,verify:true),task:Operation(),update:{
             _ in fatalError("已有同一时间范围内的目录汇总")
         })!
         precondition(live.root.size<=all.root.size)
+        let after = journal.query(RecentFilter(mode:.busy,days:1),task:Operation())!
+        precondition(after.root.countsFiles && !after.root.countsEvents)
+        print("活跃目录按文件去重、目录汇总、筛选与退出事件核对通过")
         let quick = journal.query(filter,task:Operation())!
         let checked = journal.query(RecentFilter(mode:.added,verify:true),task:Operation())!
         precondition(quick.root.size<=checked.root.size && checked.root.size<=root.size)

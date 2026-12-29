@@ -125,9 +125,11 @@ struct Projection {
         if (!(++visits % 4096) && cancel && cancel(context)) stopped = true;
         return stopped;
     }
+    bool during(uint32_t time) const {
+        return time && time>=since && time<=index.bounds.now;
+    }
     bool matches(const OrbitEntry &source) const {
         if (!source.size || source.dataless || source.size<minimum) return false;
-        auto during = [&](uint32_t time){return time && time>=since && time<=index.bounds.now;};
         if (during(source.created) || (mode==2 && during(source.modified))) return true;
         auto it = index.facts.find(&source);
         if (it == index.facts.end()) return false;
@@ -141,7 +143,8 @@ struct Projection {
         dst.note = 0;
         if (cancelled() || (source.note && source.note != 5)) return false;
         std::vector<OrbitEntry> children;
-        if (mode == 3) {
+        int64_t changedFiles = 0;
+        if (mode == OrbitDirectoryEvents) {
             auto it = index.directories.find(&source);
             if (it != index.directories.end()) {
                 OrbitEntry local{};
@@ -172,9 +175,20 @@ struct Projection {
                             ++loose.count;
                             loose.bytes += entry.size;
                         }
-                    } else if (mode!=3 && matches(entry)) children.push_back(entry);
+                    } else if (mode==OrbitDirectoryFiles) {
+                        // The scan has already eliminated duplicate hard links.
+                        // One file contributes at most once, even if both dates match.
+                        if (!entry.note && !entry.dataless && (during(entry.created) || during(entry.modified)))
+                            ++changedFiles;
+                    } else if (mode!=OrbitDirectoryEvents && matches(entry)) children.push_back(entry);
                 }
             }
+        }
+        if (changedFiles) {
+            OrbitEntry local{};
+            local.name = "本级变动文件";
+            local.size = changedFiles;
+            children.push_back(local);
         }
         if (mode==4) {
             // Group at the deepest qualifying directory. Only unclaimed

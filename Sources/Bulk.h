@@ -39,6 +39,9 @@ uint64_t orbit_small_count(void *owner, const OrbitDirectory *directory, int dir
 void orbit_index_release(void *index);
 void orbit_record(void *index, const char *path, uint64_t fileID, uint32_t flags, uint64_t event);
 int orbit_batch(void *index, void *paths, const uint32_t *flags, const uint64_t *ids, size_t count);
+// The directory view has two independent metrics. 3 is the manual log
+// projection, 5 counts current files using scan timestamps alone.
+enum { OrbitDirectoryEvents = 3, OrbitDirectoryFiles = 5 };
 void *orbit_project(void *index, int mode, int days, int64_t minimum, uint32_t cutoff,
                     OrbitCancelled cancelled, void *context, OrbitEntry *root);
 #ifdef __cplusplus

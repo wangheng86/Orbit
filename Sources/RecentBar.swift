@@ -1,5 +1,4 @@
 import AppKit
-import CoreServices
 
 // This strip belongs to the chart. The inspector never moves as it expands.
 final class RecentBar:NSView {
@@ -16,7 +15,6 @@ final class RecentBar:NSView {
     private var journal:RecentJournal?
     private weak var indexed:Node?
     private var stamp = Date()
-    private var end:UInt64 = 0
     private var applied:RecentFilter?
     private var message:String?
     private let sizes:[Int64] = [0,1_000_000,10_000_000,100_000_000,1_000_000_000]
@@ -27,17 +25,11 @@ final class RecentBar:NSView {
     private final class Job {
         let filter:RecentFilter
         let work = BlockOperation()
-        var partial:Node?
-        var nextFilter:RecentFilter?
         var status:String?
         init(_ filter:RecentFilter) {self.filter = filter}
     }
-    // A running directory replay can survive a visit to a metadata view.
-    // Only the active job is allowed to replace the chart.
     private var active:Job?
-    private var replay:Job?
     var loading:Bool {active != nil}
-    var previewing:Bool {active?.partial != nil}
     var checking:Bool {active?.filter.verify == true}
     // The primary control and chart stay put, including while a query is
     // cancelled or replaced. Only the second row changes visibility.
@@ -118,7 +110,6 @@ final class RecentBar:NSView {
     func reset() {
         stop()
         stamp = Date()
-        end = FSEventsGetCurrentEventId()
         discardIndex()
         applied = nil
         message = nil
@@ -144,14 +135,18 @@ final class RecentBar:NSView {
         minimum.isHidden = !timed
         groupCount.isHidden = selected != .small
         caption.isHidden = selected == .all
-        verify.isHidden = !selected.fileView
+        verify.isHidden = !selected.canVerify
         let checked = !loading && applied?.verify == true
         let icon = checking ? "stop.circle" : checked ? (message == nil ? "checkmark.circle" : "exclamationmark.circle") : "clock.arrow.circlepath"
-        let hint = checking ? "取消事件核对，保留扫描结果" : checked ? "返回仅按文件时间筛选" : "用系统事件补充核对，整卷可能需要几分钟"
+        let hint:String
+        if checking {hint = "取消事件核对，保留扫描结果"}
+        else if selected == .busy {
+            hint = checked ? "返回按文件时间统计变动文件数" : "手动核对并查看系统事件数，整卷可能需要几分钟"
+        } else {hint = checked ? "返回仅按文件时间筛选" : "用系统事件补充核对，整卷可能需要几分钟"}
         verify.image = NSImage(systemSymbolName:icon,accessibilityDescription:hint)
         verify.toolTip = hint
         verify.setAccessibilityLabel(hint)
-        minimum.toolTip = selected == .busy ? "按扫描时的文件占用筛选。选择不限大小也计入已移除和无法核实大小的事件。" : "按扫描时的文件占用筛选"
+        minimum.toolTip = selected == .busy ? "按扫描时的文件占用筛选。仅在手动核对且不限大小时计入已移除项的事件。" : "按扫描时的文件占用筛选"
         groupCount.toolTip = "优先归入更深的目录，未成组的文件向上汇总，每个文件只计算一次"
         caption.textColor = message != nil && !loading ? .systemOrange : .secondaryLabelColor
         if active?.filter.needsLog == true {progress.startAnimation(nil)} else {progress.stopAnimation(nil)}
@@ -165,22 +160,19 @@ final class RecentBar:NSView {
             fmt.dateFormat = "M/d"
             let dates = fmt.string(from:start)+" – "+fmt.string(from:stamp)
             let status = active?.filter.needsLog == true ? (active?.status ?? "读取事件…") : nil
-            caption.stringValue = status ?? (loading ? nil : message) ?? (checked ? "已补充事件" : dates)
+            let verifiedTitle = selected == .busy ? "按事件次数" : "已补充事件"
+            caption.stringValue = status ?? (loading ? nil : message) ?? (checked ? verifiedTitle : dates)
             let window = ActivityDate.exact(start)+" – "+ActivityDate.exact(stamp)
-            let extra = status != nil ? "按 Esc 取消" : checked || selected == .busy ? "事件时间按系统日志边界近似划分" : nil
+            let extra = status != nil ? "按 Esc 取消" : checked ? "事件时间按系统日志边界近似划分" : nil
             caption.toolTip = [status ?? message,window,selected.hint,extra].compactMap{$0}.joined(separator:"\n")
         }
-        let background = replay != nil && replay !== active
-        modes.setLabel(background ? "活跃目录…" : RecentMode.busy.title,forSegment:3)
         needsLayout = true
         sync()
         map?.needsDisplay = true
     }
     private func stop() {
         active?.work.cancel()
-        replay?.work.cancel()
         active = nil
-        replay = nil
     }
     private func select(_ filter:RecentFilter) {
         modes.selectedSegment = Int(filter.mode.rawValue)
@@ -189,16 +181,10 @@ final class RecentBar:NSView {
         groupCount.selectItem(at:counts.firstIndex(of:filter.groupCount) ?? 1)
     }
     @discardableResult func cancel()->Bool {
-        guard loading || replay != nil else {return false}
-        let partial = previewing
+        guard loading else {return false}
         stop()
-        if partial || (applied == nil && map?.recentScope != nil) {
-            modes.selectedSegment = 0
-            chooseMode()
-        } else {
-            select(applied ?? RecentFilter(mode:.all))
-            update()
-        }
+        select(applied ?? RecentFilter(mode:.all))
+        update()
         return true
     }
     @objc func chooseMode() {
@@ -214,7 +200,7 @@ final class RecentBar:NSView {
         change()
     }
     @objc func checkHistory() {
-        guard selected.fileView else {return}
+        guard selected.canVerify else {return}
         if checking {cancel();return}
         guard var filter = applied,filter.mode == selected,!loading else {return}
         filter.verify.toggle()
@@ -234,70 +220,34 @@ final class RecentBar:NSView {
         if indexed !== scope {
             stop()
             discardIndex()
-            journal = RecentJournal(root:scope,url:base,asOf:stamp,end:end)
+            journal = RecentJournal(root:scope,url:base,asOf:stamp)
             indexed = scope
         }
         guard let journal else {modes.selectedSegment = 0;chooseMode();return}
         map.clearEffects()
         map.clearFocus()
-        if previewing && replay?.filter != filter {
-            applied = nil
-            message = nil
-        }
-        if active !== replay {active?.work.cancel()}
-        if let ongoing = replay,ongoing.filter == filter ||
-            (filter.mode == .busy && ongoing.filter.mode == .busy && ongoing.filter.days >= filter.days) {
-            // The running replay already collects every size band. Changing
-            // the cutoff must never restart a long read.
-            active = ongoing
-            ongoing.nextFilter = ongoing.filter == filter ? nil : filter
-            if ongoing.nextFilter == nil,let node = ongoing.partial {
-                map.presentRecent(node,filter:filter,scope:scope,url:base)
-            }
-            update()
-            return
-        }
-        if filter.needsLog || replay?.filter.verify == true {
-            replay?.work.cancel()
-            replay = nil
-        }
+        // The displayed result is stable until the requested metric is ready.
+        // Switching a preset always cancels verification and uses the scan.
+        stop()
         let job = Job(filter)
         active = job
-        if filter.needsLog {replay = job}
         update()
         job.work.addExecutionBlock { [weak self,weak job] in
             guard let job,!job.work.isCancelled else {return}
-            let result = journal.query(filter,task:job.work,preview:{ [weak self,weak job] part in
+            let result = journal.query(filter,task:job.work) { [weak self,weak job] count in
                 DispatchQueue.main.async { [weak self,weak job] in
-                    guard let self,let job,self.replay === job,let map = self.map,!map.scanning else {return}
-                    if self.active === job {
-                        guard job.nextFilter == nil else {return}
-                        // Do not move rows underneath the pointer during navigation or selection.
-                        if job.partial != nil && (map.current !== map.root || map.panel.tally.active ||
-                            map.hover != nil || map.panel.rows.selectedRow >= 0 || map.panel.scroll.contentView.bounds.minY>0) {return}
-                        map.presentRecent(part,filter:filter,scope:scope,url:base)
-                    }
-                    job.partial = part
-                }
-            }) { [weak self,weak job] count in
-                DispatchQueue.main.async { [weak self,weak job] in
-                    guard let self,let job,self.replay === job else {return}
+                    guard let self,let job,self.active === job else {return}
                     let value = count >= 10000 ? String(format:"%.1f 万",Double(count)/10000) : count.formatted()
                     let text = "读取 "+value+" 条"
                     job.status = text
-                    if self.active === job {
-                        self.caption.stringValue = text
-                        self.caption.toolTip = "已读取 "+count.formatted()+" 条系统事件，按 Esc 取消"
-                    }
+                    self.caption.stringValue = text
+                    self.caption.toolTip = "已读取 "+count.formatted()+" 条系统事件，按 Esc 取消"
                 }
             }
             guard let result,!job.work.isCancelled else {return}
             DispatchQueue.main.async { [weak self,weak job] in
-                guard let self,let job,let map = self.map,!map.scanning else {return}
-                if self.replay === job {self.replay = nil}
-                guard self.active === job else {self.update();return}
+                guard let self,let job,self.active === job,let map = self.map,!map.scanning else {return}
                 self.active = nil
-                if let next = job.nextFilter {self.run(next);return}
                 self.applied = filter
                 self.message = result.notice
                 map.presentRecent(result.root,filter:filter,scope:scope,url:base)

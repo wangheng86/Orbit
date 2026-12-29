@@ -276,7 +276,7 @@ final class RankCell:NSTableCellView {
         let metric = panel.metric
         if node.smallGroups {
             time.stringValue = node.smallCount.formatted()+" 个"
-        } else if node.countsEvents {
+        } else if node.countsEvents || node.countsFiles {
             time.stringValue = fraction > 0 && fraction < 0.001 ? "<0.1%" : String(format:"%.1f%%",fraction*100)
         } else if node.note != nil {
             time.stringValue = "—"
@@ -290,7 +290,7 @@ final class RankCell:NSTableCellView {
         }
         let usage = waiting ? "正在查询" : ActivityDate.exact(lastUse)
         inspectionLines = node.inspection(path:detail,total:map.current.size,usage:usage)
-        time.setAccessibilityLabel((node.smallGroups ? "小文件数" : node.countsEvents ? "事件占比" : metric.rawValue)+" "+time.stringValue)
+        time.setAccessibilityLabel((node.smallGroups ? "小文件数" : node.countsEvents ? "事件占比" : node.countsFiles ? "变动文件占比" : metric.rawValue)+" "+time.stringValue)
         setAccessibilityLabel(inspectionLines.joined(separator:"，"))
         if map.inspector.visible,map.inspector.item === node,!map.inspector.onChart {map.inspector.present(self,in:map)}
     }
@@ -528,9 +528,9 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         heading.toolTip = map.current.name
         total.stringValue = map.current.amount
         timeMenu.isHidden = map.current.directoryReport
-        sumButton.toolTip = map.current.countsEvents ? "连续拖选多项，查看合计事件数" : "连续拖选多项，查看合计占用"
+        sumButton.toolTip = map.current.tallyHint
         needsLayout = true
-        empty.stringValue = map.current.smallGroups ? "没有达到数量门槛的目录" : map.current.countsEvents ? "没有匹配的目录事件" : map.fileMode ? "没有占用磁盘空间的文件" : "当前层级没有项目"
+        empty.stringValue = map.current.smallGroups ? "没有达到数量门槛的目录" : map.current.countsEvents ? "没有匹配的目录事件" : map.current.countsFiles ? "没有匹配的变动文件" : map.fileMode ? "没有占用磁盘空间的文件" : "当前层级没有项目"
         updating = true
         rows.deselectAll(nil)
         rows.rowHeight = map.rowHeight
@@ -576,7 +576,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         empty.isHidden = count > 0 || more
         guard !tally.active else {return}
         let text = map.current.smallGroups ? ("小文件 "+map.current.smallCount.formatted()+" 个 · 占用降序")
-            : map.current.countsEvents ? (map.fileMode ? "本级事件数降序" : "含子目录 · 事件数降序")
+            : map.current.directoryReport ? (map.fileMode ? "本级" : "含子目录 · ")+map.current.countName+"降序"
             : map.fileMode ? "含子目录 · 占用降序" : "\(count) 项 · 占用降序"
         if summary.stringValue != text {summary.stringValue = text}
     }

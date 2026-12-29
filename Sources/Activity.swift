@@ -97,6 +97,12 @@ extension Node {
             return [title,path,"小文件占用\t"+formatted(size)+" · "+String(format:"%.2f%%",share),
                     count+" · 单个占用小于 1 MB",summaryRow ? "不含已单独成组的子目录" : "汇总范围内各组，文件不重复计算"]
         }
+        if countsFiles {
+            let title = summaryRow ? parent?.name ?? name : name
+            let scope = summaryRow ? "只统计该目录直属文件" : "包含子目录内的文件"
+            return [title,path,"变动文件\t"+formatted(size)+" · "+String(format:"%.2f%%",share),
+                    scope,"按创建或修改时间筛选，同一文件只计一次。"]
+        }
         if countsEvents {
             let title = summaryRow ? parent?.name ?? name : name
             let scope = summaryRow ? "仅统计直接发生在该目录的事件" : "包含子目录的事件"
