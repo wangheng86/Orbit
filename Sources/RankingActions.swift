@@ -24,6 +24,8 @@ extension RankPanel:NSMenuItemValidation {
         button.setAccessibilityLabel(label)
         return button
     }
+    @objc private func previousVisit() {map?.navigate(.back)}
+    @objc private func nextVisit() {map?.navigate(.forward)}
     @objc func returnToParent() {map?.up()}
     @objc func openDirectory() {
         guard let map,let url = map.diskURL(map.realDirectory) else {return}
@@ -72,6 +74,8 @@ extension RankPanel:NSMenuItemValidation {
     }
     func validateMenuItem(_ item:NSMenuItem)->Bool {
         guard let map,map.source != nil else {return false}
+        if item.action == #selector(previousVisit) {return map.navigationEnabled && map.history.canBack}
+        if item.action == #selector(nextVisit) {return map.navigationEnabled && map.history.canForward}
         if item.action == #selector(returnToParent) {return map.current !== map.root}
         return targetNode(item).map{map.root.contains($0)} ?? false
     }
@@ -91,6 +95,8 @@ extension RankPanel:NSMenuItemValidation {
                 add("前往所在目录",#selector(navigate),"arrow.turn.down.right")
             }
         } else {
+            add("后退",#selector(previousVisit),"chevron.backward","[")
+            add("前进",#selector(nextVisit),"chevron.forward","]")
             add("返回上一级",#selector(returnToParent),"arrow.up",String(UnicodeScalar(NSUpArrowFunctionKey)!))
             add("在 Finder 中打开当前目录",#selector(openDirectory),"folder")
             menu.addItem(.separator())

@@ -37,7 +37,13 @@ func symbol(_ name:String,_ x:Double,_ y:Double,_ size:Double,_ color:C) {
 final class MapView:NSView, NSToolbarDelegate {
     override var isFlipped:Bool { true }
     override var acceptsFirstResponder:Bool { true }
-    var root = Node("Orbit",[])
+    var history = NavigationHistory()
+    var root = Node("Orbit",[]) {
+        didSet {
+            history = NavigationHistory()
+            (window as? OrbitWindow)?.swipe.reset()
+        }
+    }
     lazy var current = root
     lazy var sectors = makeSectors(root)
     var hover:Node? {didSet {panel.retint()}}
@@ -428,6 +434,23 @@ final class MapView:NSView, NSToolbarDelegate {
     var cancellation:Progress?
     var press:Node?
     let colors = BranchColors()
+    func applyTheme(_ theme:ChartTheme) {
+        guard colors.theme != theme else {return}
+        colors.theme = theme
+        if source != nil {
+            timer?.invalidate()
+            progress = 1
+            origins.removeAll()
+            departing.removeAll()
+            colors.enter(current)
+            rebuildChart()
+            panel.retint()
+            needsDisplay = true
+        } else {
+            anchorInk = theme.branch(theme.hues[0])
+            window?.contentView?.needsDisplay = true
+        }
+    }
     var frames = [RingFrame]()
     var destinations = [ObjectIdentifier:Ink]()
     var origins = [ObjectIdentifier:RingFrame]()
@@ -459,8 +482,8 @@ final class MapView:NSView, NSToolbarDelegate {
     private var groupMode = 0
     var files:FileRanking?
     private var levelOffset:CGFloat = 0, fileOffset:CGFloat = 0
-    // Retain lazy rankings only on the current path, so returning to a deep
-    // scroll position never requires loading every preceding row again.
+    // Keep parent rankings available on the current path. History only keeps
+    // a ranking if the user actually scrolled down the file list.
     private struct ListPosition {
         let level,file:CGFloat
         let ranking:FileRanking?
@@ -476,8 +499,13 @@ final class MapView:NSView, NSToolbarDelegate {
         guard index >= 0,index < rowCount else {return nil}
         return fileMode ? files?.rows[index] : current.children[index]
     }
+    private var lastMapSize = NSSize.zero
     override func layout() {
         super.layout()
+        if lastMapSize != bounds.size {
+            lastMapSize = bounds.size
+            inspector.dismiss()
+        }
         if source != nil && layoutRadius != radius {
             rebuildChart()
             // A resize can reintroduce an outgoing sector during a transition.
@@ -651,13 +679,21 @@ final class MapView:NSView, NSToolbarDelegate {
         chart()
     }
     func clearFocus() {inspector.dismiss(); hover = nil; needsDisplay = true}
-    func go(_ n:Node?,originFile:Node? = nil) {
+    func visit()->Visit {
+        let y = panel.scroll.contentView.bounds.minY
+        let fileY = fileMode ? y : fileOffset
+        return Visit(route:route,directoryMode:directoryMode,groupMode:groupMode,
+                     levelY:fileMode ? levelOffset : y,fileY:fileY,ranking:fileY>0 ? files:nil)
+    }
+    func go(_ n:Node?,originFile:Node? = nil,restoring:Visit? = nil) {
         guard let n,n.folder || n.groupStart != nil else {return}
         if n.groupStart != nil, divider?.shown == false {divider?.setShown(true,animated:false)}
         guard n !== current else {return}
         clearEffects()
         if panel.tally.active {panel.setSum(false)}
         let previous = route
+        let outgoing = visit()
+        if restoring == nil {history.record(outgoing)}
         var returning:Node?
         if let i = previous.firstIndex(where:{$0 === n}) {
             returning = parentLists[ObjectIdentifier(n)]?.originFile ?? previous[i+1]
@@ -666,12 +702,19 @@ final class MapView:NSView, NSToolbarDelegate {
             let owner = grouped ? current.parent : current
             trail = previous + n.path.dropFirst(owner?.path.count ?? 0)
         } else {trail = n.path}
-        let ancestors = Set(trail.dropLast().map(ObjectIdentifier.init))
-        parentLists = parentLists.filter{ancestors.contains($0.key)}
-        if ancestors.contains(ObjectIdentifier(current)) {
-            let y = panel.scroll.contentView.bounds.minY
-            parentLists[ObjectIdentifier(current)] = ListPosition(level:fileMode ? levelOffset : y,
-                file:fileMode ? y : fileOffset,ranking:files,originFile:originFile)
+        if let restoring {
+            trail = restoring.route
+            directoryMode = restoring.directoryMode
+            groupMode = restoring.groupMode
+            parentLists[ObjectIdentifier(n)] = ListPosition(level:restoring.levelY,file:restoring.fileY,
+                ranking:restoring.ranking,originFile:nil)
+        }
+        // layoutRings consumes the destination's saved offsets after the move.
+        let pathIDs = Set(trail.map(ObjectIdentifier.init))
+        parentLists = parentLists.filter{pathIDs.contains($0.key)}
+        if pathIDs.contains(ObjectIdentifier(current)) {
+            parentLists[ObjectIdentifier(current)] = ListPosition(level:outgoing.levelY,
+                file:outgoing.fileY,ranking:files,originFile:originFile)
         }
         let startFrame = displayedRings()
         anchorStart = startFrame.first{$0.node === n}?.ink ?? displayedAnchor
@@ -705,13 +748,17 @@ final class MapView:NSView, NSToolbarDelegate {
     }
     func point(_ e:NSEvent)->P {convert(e.locationInWindow,from:nil)}
     override func mouseMoved(with e:NSEvent) {
-        guard progress == 1,intro == 1 else {return}
-        hover = sectorAt(point(e))
-        needsDisplay = true
+        guard source != nil,progress == 1,intro == 1 else {return}
+        let p = point(e)
+        let node = sectorAt(p)
+        if node !== hover {hover = node;needsDisplay = true}
+        if let node {inspector.request(node,at:p,in:self)}
+        else {inspector.dismiss()}
     }
     override func mouseExited(with e:NSEvent) {clearFocus()}
     override func mouseDown(with e:NSEvent) {
         finishIntro()
+        inspector.dismiss()
         window?.makeFirstResponder(self)
         press = sectorAt(point(e))
     }
@@ -769,6 +816,11 @@ window.backgroundColor = bg
 let view = MapView(frame:frame)
 window.map = view
 view.prepare()
+let themes = ThemeMenu(title:"图表配色")
+themes.configure(view)
+styles.addItem(.separator())
+styles.addItem(withTitle:themes.title,action:nil,keyEquivalent:"").submenu = themes
+styles.addItem(.separator())
 let actionsItem = NSMenuItem(title:"操作",action:nil,keyEquivalent:"")
 menu.insertItem(actionsItem,at:1)
 actionsItem.submenu = view.panel.actions()
@@ -1089,9 +1141,49 @@ if CommandLine.arguments.contains("--check") {
     _ = render()
     let home = view.frames
     expect(home.allSatisfy{view.color($0.node) == view.resolved($0.ink)})
+    let firstColors = view.frames.map(\.ink)
+    for i in [1,2,0] {
+        themes.performActionForItem(at:i)
+        let selected = ChartTheme.allCases[i]
+        expect(view.colors.theme == selected && themes.items[i].state == .on)
+        expect(themes.items.filter{$0.state == .on}.count == 1)
+        expect(view.frames.count == home.count && view.current === view.root)
+        expect(zip(view.frames,home).allSatisfy{$0.node === $1.node && $0.a == $1.a && $0.b == $1.b})
+        expect(view.frames.allSatisfy{view.color($0.node) == view.resolved($0.ink)})
+        expect((view.frames.map(\.ink) == firstColors) == (i == 0))
+        view.optionHeld = true
+        expect(view.color(s.node) == view.resolved(view.ageInk(s.node)))
+        view.optionHeld = false
+    }
+    print("配色切换、默认复原、图表排行同色、时间透视不变通过")
     view.mouseMoved(with:event(.mouseMoved,p))
     expect(view.hover === s.node && view.current === view.root)
+    expect(!view.inspector.visible)
+    view.mouseMoved(with:event(.mouseMoved,view.center))
+    RunLoop.current.run(until:Date().addingTimeInterval(0.40))
+    expect(!view.inspector.visible && view.inspector.item == nil)
+    body.setShown(false,animated:false)
+    canvas.layoutSubtreeIfNeeded()
+    let deep = view.sectors.first{$0.level>0}!
+    let deepAngle = (deep.start+deep.end)*Double.pi
+    let deepRadius = view.hole+view.step*(Double(deep.level)+0.5)
+    let deepPoint = P(x:view.center.x+deepRadius*sin(deepAngle),y:view.center.y-deepRadius*cos(deepAngle))
+    view.mouseMoved(with:event(.mouseMoved,deepPoint))
+    RunLoop.current.run(until:Date().addingTimeInterval(0.40))
+    expect(view.inspector.visible && view.inspector.onChart && view.inspector.item === deep.node)
+    expect(view.bounds.contains(view.inspector.frame) && !view.inspector.frame.contains(deepPoint))
+    expect(view.inspector.hitTest(view.inspector.frame.origin) == nil)
+    body.setShown(true,animated:false)
+    canvas.layoutSubtreeIfNeeded()
+    view.mouseMoved(with:event(.mouseMoved,p))
+    RunLoop.current.run(until:Date().addingTimeInterval(0.40))
+    expect(view.inspector.visible && view.inspector.item === s.node && !view.inspector.frame.contains(p))
+    let stableFrame = view.inspector.frame
+    view.mouseMoved(with:event(.mouseMoved,p))
+    expect(view.inspector.frame == stableFrame)
+    print("旭日图卡片延时、移出取消、隐藏排行、深层命中、避让鼠标通过")
     click(p)
+    expect(!view.inspector.visible)
     expect(view.current === s.node)
     _ = render()
     expect((0..<min(20,view.rowCount)).allSatisfy{view.rankedNode($0)?.parent === s.node})
@@ -1136,6 +1228,13 @@ if CommandLine.arguments.contains("--check") {
     _ = render()
     view.panel.open(0)
     expect(view.current === small && view.route.count == 3 && view.rowCount == 1 && !view.fileMode)
+    view.navigate(.back)
+    expect(view.current === group.node && view.history.canForward)
+    view.navigate(.forward)
+    expect(view.current === small && view.route.count == 3 && view.route[1] === group.node)
+    expect(!view.history.canForward)
+    let groupInfo = group.node.inspection(path:"模拟目录",total:view.root.size,usage:"—")
+    expect(groupInfo.contains{$0.hasPrefix("合并项目")} && !groupInfo.contains{$0.hasPrefix("最近访问")})
     view.up()
     expect(view.current === group.node)
     view.up()
@@ -1162,6 +1261,7 @@ if CommandLine.arguments.contains("--check") {
     let panel = view.panel
     panel.rows.scrollRowToVisible(60)
     let saved = panel.scroll.contentView.bounds.minY
+    let savedRanking = view.files
     expect(saved > 0 && !panel.upButton.isEnabled)
     let target = longList.children[60]
     let actions = panel.actions(for:target)
@@ -1170,8 +1270,19 @@ if CommandLine.arguments.contains("--check") {
     panel.open(60)
     expect(panel.upButton.isEnabled && view.current === target)
     panel.upButton.performClick(nil)
+    expect(view.files === savedRanking)
     print("返回目录",view.current.name,"原位置",saved,"返回后",panel.scroll.contentView.bounds.minY,"列表高度",panel.rows.frame.height,"行数",panel.rows.numberOfRows)
     expect(view.current === longList && abs(panel.scroll.contentView.bounds.minY-saved)<1)
+    view.navigate(.back)
+    expect(view.current === target)
+    view.navigate(.forward)
+    expect(view.current === longList && abs(panel.scroll.contentView.bounds.minY-saved)<1)
+    panel.rows.scrollRowToVisible(19)
+    let moved = panel.scroll.contentView.bounds.minY
+    expect(abs(moved-saved) > view.rowHeight)
+    view.navigate(.back)
+    view.navigate(.forward)
+    expect(view.current === longList && abs(panel.scroll.contentView.bounds.minY-moved)<1)
     print("操作菜单、真实路径、虚拟分组、旧扫描隔离、面板返回与位置恢复通过")
     print("混合层级、纯文件层级、文件定位和路径按钮通过")
     print("合并扇区点击、文件与目录混排、原路径、连续下钻返回和排行模式恢复通过")
@@ -1210,6 +1321,50 @@ if CommandLine.arguments.contains("--check") {
     expect(!toolbar.items.contains{$0 === view.back})
     expect(view.pathBar.titles == [view.root.name])
     print("全窗口背景、工具栏安全区域、独立返回键、深路径折叠与菜单跳转通过")
+    var drag = SwipeNavigation()
+    func swipe(_ x:CGFloat,_ y:CGFloat,_ region:SwipeNavigation.Region = .chart,
+               inverted:Bool = true, cancel:Bool = false)->NavigationAction? {
+        func read(_ phase:NSEvent.Phase,_ dx:CGFloat,_ dy:CGFloat)->NavigationAction? {
+            drag.read(phase:phase,momentum:[],precise:true,inverted:inverted,
+                      dx:dx,dy:dy,region:region)
+        }
+        expect(read(.began,0,0)==nil && read(.changed,x,y)==nil)
+        return read(cancel ? .cancelled:.ended,0,0)
+    }
+    expect(swipe(90,4) == .back && swipe(-88,1) == .forward)
+    expect(swipe(-90,0,inverted:false) == .back && swipe(90,0,inverted:false) == .forward)
+    expect(swipe(2,-80) == .up && swipe(0,76,inverted:false) == .up)
+    expect(swipe(0,-125,.ranking) == nil && swipe(105,5,.ranking) == .back)
+    expect(swipe(5,110) == nil && swipe(120,5,.outside) == nil)
+    expect(swipe(80,72) == nil && swipe(9,0) == nil && swipe(125,1,cancel:true) == nil)
+    expect(drag.read(phase:[],momentum:.changed,precise:true,inverted:true,dx:120,dy:0,region:.chart) == nil)
+    expect(drag.read(phase:.began,momentum:[],precise:false,inverted:true,dx:120,dy:0,region:.chart) == nil)
+    expect(view.region(at:view.convert(view.center,to:nil)) == .chart)
+    expect(view.region(at:panel.convert(P(x:100,y:170),to:nil)) == .ranking)
+    // Real NSEvents sent only to this test window. No global input injection.
+    func scroll(_ x:Int32,_ y:Int32) {
+        for phase in [1,2,4] {
+            let cg = CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,
+                             wheel1:phase==2 ? y:0,wheel2:phase==2 ? x:0,wheel3:0)!
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase,value:Int64(phase))
+            cg.location = P(x:180,y:NSScreen.screens[0].frame.maxY-200)
+            window.sendEvent(NSEvent(cgEvent:cg)!)
+        }
+    }
+    view.go(deepest)
+    scroll(-100,0)
+    expect(view.current === view.root && view.history.canForward)
+    scroll(100,0)
+    expect(view.current === deepest && !view.history.canForward)
+    scroll(0,100)
+    expect(view.current === parent)
+    view.navigate(.back)
+    expect(view.current === deepest && view.history.canForward)
+    view.go(view.root)
+    expect(!view.history.canForward)
+    view.root = Node("新扫描",[])
+    expect(!view.history.canBack && !view.history.canForward)
+    print("双指事件、自然滚动方向、上一级、历史跳转、分组、滚动恢复与新扫描隔离通过")
     exit(0)
 }
 if let i = CommandLine.arguments.firstIndex(of:"--scan"),i+1 < CommandLine.arguments.count {

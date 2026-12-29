@@ -17,7 +17,7 @@ enum ActivityMetric:String,CaseIterable {
     }
 }
 
-// One cache per successful scan. Only table cells request Spotlight metadata.
+// One cache per successful scan, shared by visible rows and chart previews.
 // Negative results are cached too. Workers never hold the scan tree or the view.
 final class UsageLookup {
     private final class ResultBox:NSObject {
@@ -82,5 +82,32 @@ enum ActivityDate {
     }()
     static func exact(_ date:Date?)->String {
         date.map(formatter.string(from:)) ?? "无可用记录"
+    }
+}
+
+// Shared by visible rows and arbitrary chart sectors, including descendants
+// which have never been materialized in the ranking table.
+extension Node {
+    func inspection(path:String,total:Int,usage:String)->[String] {
+        if let note {return [name,path,note]}
+        let share = Double(size)/Double(max(1,total))*100
+        var lines = [name,path,"占用\t"+bytes(size)+" · "+String(format:"%.2f%%",share)]
+        if groupStart != nil {
+            lines.append("合并项目\t\(children.count) 项")
+            lines.append("点击展开查看组内项目")
+        } else {
+            lines += ["最近使用\t"+usage,"最近修改\t"+ActivityDate.exact(modified),
+                      "最近访问\t"+ActivityDate.exact(accessed)]
+            if folder {
+                lines.append("内部文件最近修改\t"+ActivityDate.exact(latestFile))
+                lines.append("直属子项\t\(children.count) 项")
+            }
+        }
+        if folder || groupStart != nil {
+            lines.append("超 1 年未修改\t"+bytes(age.old))
+            if age.unknown>0 {lines.append("时间未知\t"+bytes(age.unknown))}
+            if incomplete {lines.append("* 部分子项缺少记录，仅统计已扫描的文件。")}
+        }
+        return lines
     }
 }

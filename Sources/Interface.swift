@@ -11,7 +11,7 @@ final class AppearanceMenu:NSMenu {
     }
     func apply(_ mode:Int) {
         NSApp.appearance = mode == 0 ? nil : NSAppearance(named:mode == 1 ? .aqua : .darkAqua)
-        for item in items {item.state = item.tag == mode ? .on : .off}
+        for item in items where item.action == #selector(selectStyle(_:)) {item.state = item.tag == mode ? .on : .off}
     }
     @objc func selectStyle(_ item:NSMenuItem) {
         UserDefaults.standard.set(item.tag,forKey:"OrbitAppearance")
@@ -261,10 +261,10 @@ final class RankCell:NSTableCellView {
     }
     func updateDates() {
         guard let node else {return}
-        guard let metric = panel?.metric else {return}
-        if let note = node.note {
+        guard let panel,let map = panel.map else {return}
+        let metric = panel.metric
+        if node.note != nil {
             time.stringValue = "—"
-            inspectionLines = [node.name,detail,note]
         } else {
             switch metric {
             case .used:time.stringValue = waiting ? "…" : ActivityDate.age(lastUse)
@@ -272,22 +272,12 @@ final class RankCell:NSTableCellView {
             case .accessed:time.stringValue = ActivityDate.age(node.accessed)
             case .content:time.stringValue = ActivityDate.age(node.latestFile) + (node.incomplete ? "*" : "")
             }
-            let usage = waiting ? "正在查询" : ActivityDate.exact(lastUse)
-            var lines = [node.name,detail,"占用\t"+amount.stringValue+" · "+String(format:"%.2f%%",fraction*100),
-                         "最近使用\t"+usage,"最近修改\t"+ActivityDate.exact(node.modified),
-                         "最近访问\t"+ActivityDate.exact(node.accessed)]
-            if node.folder {
-                lines.append("内部文件最近修改\t"+ActivityDate.exact(node.latestFile))
-                lines.append("直属子项\t\(node.children.count) 项")
-                lines.append("超 1 年未修改\t"+bytes(node.age.old))
-                if node.age.unknown>0 {lines.append("时间未知\t"+bytes(node.age.unknown))}
-                if node.incomplete {lines.append("* 部分子项缺少记录，仅统计已扫描的文件。")}
-            }
-            inspectionLines = lines
         }
+        let usage = waiting ? "正在查询" : ActivityDate.exact(lastUse)
+        inspectionLines = node.inspection(path:detail,total:map.current.size,usage:usage)
         time.setAccessibilityLabel(metric.rawValue+" "+time.stringValue)
         setAccessibilityLabel(inspectionLines.joined(separator:"，"))
-        if let map=panel?.map,map.inspector.visible,map.inspector.item === node {map.inspector.present(self,in:map)}
+        if map.inspector.visible,map.inspector.item === node,!map.inspector.onChart {map.inspector.present(self,in:map)}
     }
     func bind(_ item:Node,_ map:MapView) {
         usageTask?.cancel()

@@ -11,7 +11,9 @@
 
 <p align="center">
   <a href="#开始使用">开始使用</a> ·
+  <a href="#图表配色">图表配色</a> ·
   <a href="#时间与占用">时间与占用</a> ·
+  <a href="#常用操作">常用操作</a> ·
   <a href="#从源码构建">从源码构建</a> ·
   <a href="#验证">验证</a>
 </p>
@@ -41,9 +43,19 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 例如，图中的「影片」占用 48.8 GB。进入它并切到「全部文件」，就能判断空间主要集中在几段大视频，还是分散在许多小文件中。
 
+## 图表配色
+
+在「外观 → 图表配色」中选择「默认」「朝霞」或「海湾」。旭日图和排行会同步换色，下次打开 Orbit 会沿用你的选择。切换配色不需要重新扫描，也不会改变扇区的位置。
+
+| 朝霞 | 海湾 |
+| :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dawn-dark.png"><img src="docs/images/dawn-light.png" width="520" alt="朝霞配色，珊瑚红、藤紫和杏黄的分支"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/bay-dark.png"><img src="docs/images/bay-light.png" width="520" alt="海湾配色，深蓝、湖蓝和青绿的分支"></picture> |
+
 ## 时间与占用
 
-悬停一行或选中后按空格，查看完整路径、大小和精确时间。排行右上角的菜单只切换显示的时间，排序和滚动位置保持不变。
+将鼠标停在任一层扇区上约 0.35 秒，[信息卡片](docs/images/card-dark.png) 会在图表的对角显示路径、大小、占比和时间。悬停「其余」可查看合并的项目数和总占用。隐藏排行后也能查看卡片。
+
+在排行中，悬停一行或选中后按空格也能查看详情。右上角的菜单只切换显示的时间，排序和滚动位置保持不变。
 
 | 时间 | 含义 | 解读时注意 |
 | --- | --- | --- |
@@ -52,17 +64,20 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 | 最近使用 | Spotlight 记录的最近使用时间 | 缺少记录时显示「—」，仍可能使用过 |
 | 最近访问 | 文件系统记录的访问时间 | 后台进程也可能更新它 |
 
-**按住 ⌥ 查看时间分布。** 橙色表示超过一个公历年未修改，蓝色表示较新，灰色表示时间未知。圆心显示旧文件的占用和占比。点击底栏「超 1 年未修改」可以固定这一视图。长期未修改的文件也可能经常使用。
+**按住 ⌥ 查看时间分布。** 三套配色都用橙色表示超过一个公历年未修改，蓝色表示较新，灰色表示时间未知。圆心显示旧文件的占用和占比。点击底栏「超 1 年未修改」可以固定这一视图。长期未修改的文件也可能经常使用。
 
 **点击「合计」后跨行拖选。** 也可以用 ⌘ 单击逐项选择，用 Shift 扩选。切换目录、切换排行或隐藏面板会清空选择。合计按扫描到的占用计算，实际可释放空间可能更少。
 
 ## 常用操作
 
+手势按手指移动的方向识别。图表和排行都支持左右滑动，排行里的上下滑动保留给列表滚动。前进、后退会恢复当时的排行模式和滚动位置。新扫描成功后，导航历史重置。
+
 | 操作 | 快捷键或手势 |
 | --- | --- |
 | 选择文件夹 / 重新扫描 | ⌘O / ⌘R |
 | 取消扫描或撤销本次拖选 | Esc |
-| 返回上一级 | ⌘↑ 或 ← |
+| 后退 / 前进 | 双指右滑 / 左滑，或 `⌘[` / `⌘]` |
+| 返回上一级 | 在旭日图区域双指上滑，或按 ⌘↑、← |
 | 预览选中项目 / 在 Finder 中显示 | 空格 / ⌘↩ |
 | 复制路径 | ⌥⌘C |
 | 显示或隐藏排行 | <kbd>⌘</kbd> + <kbd>\</kbd> |
@@ -79,7 +94,7 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前版本为 **0.10.2**。已在 Apple Silicon、macOS 27、Xcode 27 和 Swift 6.4 下验证。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前版本为 **0.11.0**。已在 Apple Silicon、macOS 27、Xcode 27 和 Swift 6.4 下验证。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
 git clone https://github.com/wangheng86/Orbit.git
@@ -113,7 +128,7 @@ xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 - `activity-test` 核对时间戳、目录汇总和 Spotlight 查询。
 - `compare` 对照批量与逐项扫描，检查进度和取消。运行期间请保持被测目录稳定。
 - `privacy` 在内存中检查受限路径规则、时间边界和去重逻辑。
-- `--check` 使用当前工作目录验证扫描、首页、图表、排行、导航和交互。请在图形登录会话中运行。
+- `--check` 使用当前工作目录验证扫描、首页、图表、排行、配色和悬停卡片。它还会向测试窗口发送模拟滚动事件，检查手势导航和历史恢复。请在图形登录会话中运行。
 
 另有可选的 `.build/test` 会在系统临时目录创建并清理自己的测试样本，覆盖稀疏文件、硬链接和符号链接等场景。
 
@@ -123,6 +138,7 @@ xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 | --- | --- |
 | [Scanner.swift](Sources/Scanner.swift) · [Bulk.cpp](Sources/Bulk.cpp) | 只读打开目录，使用 `getattrlistbulk` 批量获取元数据，限制并发并汇总分配空间 |
 | [Tree.swift](Sources/Tree.swift) · [Colors.swift](Sources/Colors.swift) | 扇区布局、小项合并、文件排行、OKLCH 分支配色和 OKLab 插值 |
+| [Themes.swift](Sources/Themes.swift) · [Navigation.swift](Sources/Navigation.swift) · [Interactions.swift](Sources/Interactions.swift) | 主题选择、历史导航、触控板手势与悬停卡片 |
 | [main.swift](Sources/main.swift) · [Interface.swift](Sources/Interface.swift) | AppKit 窗口、旭日图、原生表格、扫描进度和界面检查 |
 | [Activity.swift](Sources/Activity.swift) · [Tally.swift](Sources/Tally.swift) | 时间信息、异步查询、范围选择与合计 |
 | [Welcome.swift](Sources/Welcome.swift) · [Render.swift](Design/AppIcon/Render.swift) | 启动动画与多尺寸图标生成 |

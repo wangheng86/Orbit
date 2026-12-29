@@ -53,7 +53,14 @@ final class BranchColors {
         }
         return angles
     }()
-    private var assigned:[String:Double] = [:]
+    var theme:ChartTheme = .standard {
+        didSet {
+            guard oldValue != theme else {return}
+            anchors.removeAll()
+            branches.removeAll()
+        }
+    }
+    private var assignments:[ChartTheme:[String:Double]] = [:]
     private var anchors:[ObjectIdentifier:Double] = [:]
     private var source:String?
     private var base = 177.0
@@ -61,35 +68,41 @@ final class BranchColors {
     private weak var center:Node?
 
     func reset(_ path:String) {
-        if path != source {assigned.removeAll(); source = path}
+        if path != source {assignments.removeAll(); source = path}
         anchors.removeAll()
         branches.removeAll()
     }
     // Directory identity outlives size reordering in this session.
     private func anchor(_ node:Node)->Double {
-        guard let parent = node.parent else {return Self.hues[0]}
+        let palette = theme.hues
+        guard let parent = node.parent else {return palette[0]}
         let id = ObjectIdentifier(node)
         if let value = anchors[id] {return value}
         let start = anchor(parent)
         // Bound lazy materialization even for folders with millions of items.
         let siblings = parent.children.prefix(96).filter{$0.folder && $0.size>0}
-        let rotation = start-Self.hues[0]
+        let rotation = start-palette[0]
+        let slot = palette.firstIndex(of:start) ?? 0
+        func candidate(_ index:Int)->Double {
+            if theme == .standard {return rotation+palette[index%palette.count]}
+            return palette[(index+slot)%palette.count]
+        }
         var used = [Double]()
         let prefix = parent.path.map(\.name).joined(separator:"/")+"/"
         for child in siblings {
-            if let hue = assigned[prefix+child.name] { used.append(hue) }
+            if let hue = assignments[theme]?[prefix+child.name] { used.append(hue) }
         }
         var last:Double?
         for (i,child) in siblings.enumerated() {
             let key = prefix+child.name
             let childID = ObjectIdentifier(child)
             let hue:Double
-            if let existing = assigned[key] {hue = existing}
+            if let existing = assignments[theme]?[key] {hue = existing}
             else {
-                let proposed = rotation+Self.hues[i%Self.hues.count]
+                let proposed = candidate(i)
                 func distance(_ x:Double,_ y:Double)->Double {Ink(0.69,0.145,x).distance(Ink(0.69,0.145,y))}
-                if used.contains(where:{distance($0,proposed)<0.015}) {
-                    let choices = (0..<16).map{proposed+Double($0)*137.507764}
+                if (theme == .standard || i < palette.count) && used.contains(where:{distance($0,proposed)<0.015}) {
+                    let choices = theme == .standard ? (0..<16).map{proposed+Double($0)*137.507764} : palette
                     func score(_ x:Double)->Double {
                         let adjacent = last.map{distance(x,$0)} ?? 0
                         return (used.map{distance(x,$0)}.min() ?? 0)+0.2*adjacent
@@ -97,12 +110,12 @@ final class BranchColors {
                     hue = choices.max{score($0)<score($1)}!
                 } else {hue = proposed}
                 used.append(hue)
-                assigned[key] = hue
+                assignments[theme,default:[:]][key] = hue
             }
             anchors[childID] = hue
             last = hue
         }
-        return anchors[id] ?? rotation+Self.hues[node.rank%Self.hues.count]
+        return anchors[id] ?? candidate(node.rank)
     }
     func enter(_ root:Node) {
         center = root
@@ -125,11 +138,14 @@ final class BranchColors {
         else if let hue = branches[id] {h = hue}
         else {h = anchor(first);branches[id] = h}
         if !n.folder {return Ink(0.65+0.044*Double(n.rank%3),0.034,h)}
-        if depth == 0 {return Ink(0.69,0.145,h)}
+        let tone = theme.branch(h)
+        if depth == 0 {return tone}
         let d = Double(min(4,depth))
         let delta = [0.02,-0.045,0.04,-0.01][n.rank%4]
         let shift = [-7.0,8,0,4][n.rank%4]
-        return Ink(0.69+0.053*d+delta,0.145-0.014*d,h+shift)
+        if theme == .standard {return Ink(0.69+0.053*d+delta,0.145-0.014*d,h+shift)}
+        let drift = theme == .bay && h >= 210 ? -12*d : 0
+        return Ink(tone.l+0.053*d+delta,hypot(tone.a,tone.b)-0.014*d,h+drift+shift)
     }
 }
 

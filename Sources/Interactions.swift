@@ -3,9 +3,23 @@ import AppKit
 // Keep modifier keys local to Orbit; Finder and other apps never feed this window.
 final class OrbitWindow:NSWindow {
     weak var map:MapView?
+    var swipe = SwipeNavigation()
     override func sendEvent(_ event:NSEvent) {
         if let map {
-            if event.type == .flagsChanged {
+            if event.type == .scrollWheel {
+                guard map.navigationEnabled,event.modifierFlags.intersection([.control,.command,.shift]).isEmpty else {
+                    swipe.reset()
+                    super.sendEvent(event)
+                    return
+                }
+                let action = swipe.read(phase:event.phase,momentum:event.momentumPhase,
+                    precise:event.hasPreciseScrollingDeltas,inverted:event.isDirectionInvertedFromDevice,
+                    dx:event.scrollingDeltaX,dy:event.scrollingDeltaY,region:map.region(at:event.locationInWindow))
+                // Always finish the native scroll sequence before changing rows.
+                super.sendEvent(event)
+                if let action {map.navigate(action)}
+                return
+            } else if event.type == .flagsChanged {
                 map.optionHeld = event.modifierFlags.contains(.option)
             } else if event.type == .keyDown && event.keyCode == 53 {
                 if map.divider?.grip.cancelDrag() == true || map.panel.cancelSelection() {return}
@@ -18,6 +32,7 @@ final class OrbitWindow:NSWindow {
         super.sendEvent(event)
     }
     override func resignKey() {
+        swipe.reset()
         map?.optionHeld = false
         map?.inspector.dismiss()
         _ = map?.divider?.grip.cancelDrag()
@@ -29,6 +44,9 @@ final class OrbitWindow:NSWindow {
 final class InspectionCard:NSView {
     weak var item:Node?
     private var delay:Timer?
+    private var lookup:Operation?
+    private var pointer:NSPoint?
+    var onChart:Bool {pointer != nil}
     private var lines:[String] = []
     private var pathHeight:CGFloat = 0
     private var pathText = NSAttributedString()
@@ -38,10 +56,14 @@ final class InspectionCard:NSView {
     func dismiss() {
         delay?.invalidate()
         delay = nil
+        lookup?.cancel()
+        lookup = nil
+        pointer = nil
         isHidden = true
         item = nil
     }
     func request(_ cell:RankCell, in map:MapView, immediate:Bool = false) {
+        if onChart {dismiss()}
         guard let node = cell.node,!map.panel.tally.active else {dismiss();return}
         if item === node && !immediate {return}
         delay?.invalidate()
@@ -59,6 +81,41 @@ final class InspectionCard:NSView {
         guard let node=cell.node, node === item,cell.isDescendant(of:map.panel) else {dismiss();return}
         let row = cell.convert(cell.bounds,to:map)
         lines = cell.inspectionLines
+        place(in:map,rowY:row.midY)
+    }
+
+    func request(_ node:Node,at point:NSPoint,in map:MapView) {
+        guard !map.panel.tally.active,!map.scanning else {dismiss();return}
+        if onChart,item === node {
+            pointer = point
+            if visible && frame.insetBy(dx:-18,dy:-18).contains(point) {place(in:map)}
+            return
+        }
+        dismiss()
+        item = node
+        pointer = point
+        delay = Timer.scheduledTimer(withTimeInterval:0.35,repeats:false) { [weak self,weak map,weak node] _ in
+            MainActor.assumeIsolated {
+                guard let self,let map,let node,self.onChart,self.item === node,
+                      map.hover === node,!map.scanning,!map.panel.tally.active else {return}
+                self.showSector(node,in:map)
+            }
+        }
+    }
+    private func showSector(_ node:Node,in map:MapView) {
+        let url = map.diskURL(node)
+        let path = url?.path ?? node.parent.flatMap{map.diskURL($0)}?.path ?? map.current.name
+        let querying = node.canQueryUsage && url != nil
+        lines = node.inspection(path:path,total:map.current.size,usage:querying ? "正在查询" : "—")
+        place(in:map)
+        guard querying,let url else {return}
+        lookup = map.panel.usage.request(url) { [weak self,weak map,weak node] date in
+            guard let self,let map,let node,self.onChart,self.item === node,map.hover === node else {return}
+            self.lines = node.inspection(path:path,total:map.current.size,usage:ActivityDate.exact(date))
+            self.needsDisplay = true
+        }
+    }
+    private func place(in map:MapView,rowY:CGFloat? = nil) {
         let width = min(342,map.bounds.width-24)
         guard width > 160,lines.count>=2 else {dismiss();return}
         let style = NSMutableParagraphStyle()
@@ -66,10 +123,20 @@ final class InspectionCard:NSView {
         pathText = NSAttributedString(string:lines[1],attributes:[.font:NSFont.systemFont(ofSize:12),
             .foregroundColor:NSColor.secondaryLabelColor,.paragraphStyle:style])
         let size = pathText.boundingRect(with:NSSize(width:width-30,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading])
-        pathHeight = max(21,min(104,ceil(size.height)+5))
-        let height = CGFloat(lines.count-1)*21+pathHeight+28
+        let fixed = CGFloat(lines.count-1)*21+28
+        let limit = onChart ? min(104,map.bounds.midY-fixed-32) : 104
+        pathHeight = max(21,min(limit,ceil(size.height)+5))
+        let height = fixed+pathHeight
         guard height < map.bounds.height-16 else {dismiss();return}
-        frame = NSRect(x:map.bounds.width-width-6,y:max(8,min(row.midY-height/2,map.bounds.height-height-8)),width:width,height:height)
+        if let pointer {
+            // The opposite corner keeps the sector and the pointer unobstructed.
+            // Stay put within a sector until the pointer approaches the card.
+            let x = pointer.x >= map.center.x ? 12 : map.bounds.width-width-12
+            let y = pointer.y >= map.center.y ? 12 : map.bounds.height-height-12
+            frame = NSRect(x:x,y:y,width:width,height:height)
+        } else if let rowY {
+            frame = NSRect(x:map.bounds.width-width-6,y:max(8,min(rowY-height/2,map.bounds.height-height-8)),width:width,height:height)
+        } else {return}
         isHidden = false
         needsDisplay = true
     }
