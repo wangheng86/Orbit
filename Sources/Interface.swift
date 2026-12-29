@@ -201,7 +201,7 @@ final class RankCell:NSTableCellView {
         let text = grid.text+dx, end = grid.amount+dx, action = grid.action+dx
         // NSTextField adds two points of text padding on either side.
         icon.frame = R(x:grid.icon+dx-8,y:10,width:16,height:18)
-        check.frame = R(x:grid.icon+dx-8,y:20,width:19,height:22)
+        check.frame = R(x:grid.icon+dx-3,y:20,width:19,height:22)
         name.frame = R(x:text-2,y:10,width:grid.nameWidth+4,height:21)
         amount.frame = R(x:end-grid.valueWidth-2,y:11,width:grid.valueWidth+4,height:19)
         arrow.frame = R(x:action-6,y:13,width:12,height:13)
@@ -233,14 +233,21 @@ final class RankCell:NSTableCellView {
             unknownPart.layer?.backgroundColor = map.resolved(MapView.unknownInk).cgColor
         }
         fill.layer?.backgroundColor = (map.lens ? map.resolved(MapView.recentInk) : color).cgColor
-        meter.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
         let tally = map.panel.tally
         let marked = tally.contains(node)
+        // Selection is independent of both the branch palette and the time lens.
+        // Keep the fill opaque and avoid darkening its track twice.
+        meter.layer?.backgroundColor = NSColor(white:map.dark ? 1 : 0,alpha:marked ? 0.055 : 0.08).cgColor
         check.isHidden = !tally.active
         check.state = marked ? .on : .off
         icon.isHidden = tally.active
         let flash = map.returnNode === node ? map.returnStrength : 0
-        highlight = marked || flash>0 ? color.withAlphaComponent(marked ? 0.15 : 0.24*flash) : nil
+        if tally.active {
+            highlight = marked ? NSColor.controlAccentColor.withAlphaComponent(map.dark ? 0.16 : 0.09) : nil
+        } else {
+            highlight = flash>0 ? color.withAlphaComponent(0.24*flash) : nil
+        }
+        keyboardFocus = tally.active && map.rankedNode(map.panel.rows.selectedRow) === node
         let focused = !tally.active && map.hover === node
         finder.isHidden = !focused
         finder.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .controlAccentColor
@@ -248,10 +255,16 @@ final class RankCell:NSTableCellView {
         let active = marked || focused || (!tally.active && node.folder && map.hover.map{node.contains($0)} == true)
         name.font = .systemFont(ofSize:13,weight:active ? .bold : .medium)
     }
-    private var highlight:NSColor? {didSet {if oldValue != highlight {needsDisplay = true}}}
+    private(set) var highlight:NSColor? {didSet {if oldValue != highlight {needsDisplay = true}}}
+    private var keyboardFocus = false {didSet {if oldValue != keyboardFocus {needsDisplay = true}}}
     override func draw(_ dirtyRect:NSRect) {
         super.draw(dirtyRect)
-        if let highlight {box(bounds.insetBy(dx:0,dy:1),highlight,8)}
+        let rect = bounds.insetBy(dx:0,dy:1)
+        if let highlight {box(rect,highlight,8)}
+        if keyboardFocus {
+            NSColor.controlAccentColor.withAlphaComponent(0.6).setStroke()
+            NSBezierPath(roundedRect:rect.insetBy(dx:0.5,dy:0.5),xRadius:8,yRadius:8).stroke()
+        }
     }
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -331,7 +344,9 @@ private final class PanelBacking:NSView {
 
 final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSource {
     var usage = UsageLookup()
-    var tally = Tally()
+    var tally = Tally() {
+        didSet {rows.selectionHighlightStyle = tally.active ? .none : .regular}
+    }
     let sumButton = NSButton(title:"合计",target:nil,action:nil)
     private let backing = PanelBacking()
     weak var map:MapView?

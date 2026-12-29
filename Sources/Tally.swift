@@ -3,7 +3,8 @@ import AppKit
 // A level contains siblings and a file ranking contains leaves, so within a
 // single ranking no selected row can be a descendant of another selected row.
 final class Tally {
-    var active = false
+    let active:Bool
+    init(active:Bool = false) {self.active = active}
     var anchor:Int?
     var rows = IndexSet()
     var amount = 0
@@ -60,8 +61,7 @@ extension RankPanel {
         if tally.active {window?.makeFirstResponder(rows)}
     }
     func setSum(_ active:Bool) {
-        tally = Tally()
-        tally.active = active
+        tally = Tally(active:active)
         sumButton.title = active ? "完成" : "合计"
         sumButton.toolTip = active ? "结束合计，清除选择" : "连续拖选多项，查看合计占用"
         map?.clearFocus()

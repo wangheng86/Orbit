@@ -788,6 +788,14 @@ final class MapView:NSView, NSToolbarDelegate {
 }
 
 final class Delegate:NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        // Dock may keep a placeholder for an app replaced at the same path.
+        // Supply the signed bundle's multi-resolution image directly at launch.
+        guard let name = Bundle.main.object(forInfoDictionaryKey:"CFBundleIconFile") as? String,
+              let url = Bundle.main.url(forResource:name,withExtension:nil),
+              let icon = NSImage(contentsOf:url),icon.isValid else {return}
+        NSApp.applicationIconImage = icon
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool {true}
 }
 let delegate = Delegate()
@@ -1058,8 +1066,29 @@ if CommandLine.arguments.contains("--check") {
     ranking.dragRange(last)
     let expected = (0...last).reduce(0){$0+view.rankedNode($1)!.size}
     expect(ranking.tally.amount == expected)
+    func checkTallyStyle() {
+        expect(ranking.rows.selectionHighlightStyle == .none)
+        let cells = (0...last).compactMap{ranking.rows.view(atColumn:0,row:$0,makeIfNecessary:true) as? RankCell}
+        expect(cells.count == last+1)
+        let highlight = cells.first?.highlight
+        expect(highlight != nil && cells.allSatisfy{$0.highlight == highlight})
+        for cell in cells {
+            guard let node = cell.node else {expect(false);return}
+            let fill = view.lens ? view.resolved(MapView.recentInk) : view.color(node)
+            expect(cell.fill.layer?.backgroundColor == fill.cgColor)
+            expect(abs(cell.fill.frame.width-cell.fraction*cell.meter.bounds.width)<0.5)
+        }
+    }
+    for theme in [ChartTheme.dawn,.bay,.standard] {
+        view.applyTheme(theme)
+        checkTallyStyle()
+    }
     ranking.dragRange(0)
     expect(ranking.tally.rows == IndexSet(integer:0))
+    if last > 0 {
+        let cleared = ranking.rows.view(atColumn:0,row:last,makeIfNecessary:true) as? RankCell
+        expect(cleared?.highlight == nil)
+    }
     ranking.endDrag(cancel:true)
     expect(!ranking.tally.hasItems && ranking.tally.amount == 0)
     ranking.toggleRow(0)
@@ -1069,11 +1098,14 @@ if CommandLine.arguments.contains("--check") {
     let boundsBefore = view.frames
     view.optionHeld = true
     _ = render()
+    checkTallyStyle()
     expect(view.lens && view.frames.count == boundsBefore.count)
     expect(zip(view.frames,boundsBefore).allSatisfy{$0.a == $1.a && $0.b == $1.b && $0.node === $1.node})
     view.optionHeld = false
     ranking.toggleSum()
     expect(!view.lens && !ranking.tally.active)
+    expect(ranking.rows.selectionHighlightStyle == .regular)
+    print("三套配色与时间透视下的合计统一高亮、容量条颜色与长度、撤选通过")
     ranking.toggleSum()
     let table = ranking.rows
     func selectEvent(_ kind:NSEvent.EventType,_ row:Int)->NSEvent {

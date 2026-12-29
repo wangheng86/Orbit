@@ -1,5 +1,5 @@
 #!/bin/zsh
-set -eu
+set -euo pipefail
 cd "${0:A:h}"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 identity=${ORBIT_SIGN_IDENTITY:-$(cat .signing-identity)}
@@ -16,8 +16,8 @@ cat > Orbit.app/Contents/Info.plist <<'PLIST'
 <key>CFBundleName</key><string>Orbit</string>
 <key>CFBundleIconFile</key><string>Orbit.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>21</string>
-<key>CFBundleShortVersionString</key><string>0.11.0</string>
+<key>CFBundleVersion</key><string>22</string>
+<key>CFBundleShortVersionString</key><string>0.11.1</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
@@ -28,6 +28,20 @@ compile_orbit() {
 compile_orbit Sources/*.swift -o Orbit.app/Contents/MacOS/Orbit
 compile_orbit Sources/{Tree,Scanner}.swift Tests/main.swift -o .build/test
 codesign --force --options runtime --timestamp=none --sign "$identity" Orbit.app
+# A rebuild can otherwise retain the directory date of the first prototype.
+touch Orbit.app
 codesign --verify --strict Orbit.app
+xcrun swift Tests/CheckIcon.swift Orbit.app
 compile_orbit Sources/{Tree,Scanner}.swift Tests/Compare.swift -o .build/compare
 compile_orbit Sources/{Tree,Scanner,Activity}.swift Tests/ActivityChecks.swift -o .build/activity-test
+
+# Publish the ZIP only after verifying its icon and bundle metadata.
+version=$(plutil -extract CFBundleShortVersionString raw Orbit.app/Contents/Info.plist)
+name="Orbit-$version-macOS-$(uname -m).zip"
+mkdir -p dist
+ditto -c -k --sequesterRsrc --keepParent Orbit.app ".build/$name"
+for entry in Orbit.app/Contents/{Info.plist,Resources/Orbit.icns}; do
+    unzip -p ".build/$name" "$entry" | cmp - "$entry"
+done
+mv -f ".build/$name" "dist/$name"
+echo "已验证并打包 dist/$name"
