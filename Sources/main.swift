@@ -296,7 +296,7 @@ final class MapView:NSView, NSToolbarDelegate {
 
         完整扫描会尝试读取更多目录，可能触发系统权限提示。需要时，在“隐私与安全”中为 Orbit 开启“完全磁盘访问权限”，然后重新打开应用。
 
-        切换范围仅影响下一次扫描，不会更改系统授权。两种模式均为只读。
+        切换范围仅影响下一次扫描，不会更改系统授权。两种扫描模式均为只读。只有在「待清理」中确认后才会移动或删除文件。
         """)
         detail.preferredMaxLayoutWidth = 296
         let settings = NSButton(title:"打开系统设置…",target:self,action:#selector(openSettings))
@@ -349,13 +349,14 @@ final class MapView:NSView, NSToolbarDelegate {
         detail = status
         syncUI()
     }
-    func start(_ selected:URL) {
-        guard !scanning else {return}
+    func start(_ selected:URL,afterCleanup:Bool = false) {
+        guard !scanning,!panel.cleaning else {return}
+        panel.closePending()
         recent.cancel()
         welcome.finish()
         clearEffects()
         let url = selected.path == "/" ? URL(fileURLWithPath:"/System/Volumes/Data") : selected
-        let restrictScan = limited
+        let restrictScan = afterCleanup ? (lastScope ?? limited) : limited
         let started = ProcessInfo.processInfo.systemUptime
         elapsed = ""
         let previousCount = source?.path == url.path && lastScope == restrictScan ? lastCount : nil
@@ -417,6 +418,9 @@ final class MapView:NSView, NSToolbarDelegate {
                     self.press = nil
                     let previous = self.root
                     self.volumeRoot = url.path == "/System/Volumes/Data" || (try? url.resourceValues(forKeys:[.isVolumeKey]).isVolume) == true
+                    self.panel.closePending()
+                    self.panel.pending = afterCleanup ? self.panel.pending.restored(in:snapshot.root) : PendingList()
+                    self.panel.refreshPending()
                     self.root = snapshot.root
                     self.trail.removeAll()
                     self.parentLists.removeAll()
@@ -459,7 +463,7 @@ final class MapView:NSView, NSToolbarDelegate {
             departing.removeAll()
             colors.enter(current)
             rebuildChart()
-            panel.retint()
+            panel.refreshPending()
             needsDisplay = true
         } else {
             anchorInk = theme.branch(theme.hues[0])
@@ -654,7 +658,7 @@ final class MapView:NSView, NSToolbarDelegate {
         return result.color
     }
     func displayedRings()->[RingFrame] {
-        let sum = panel.tally
+        let sum = panel.reviewing ? panel.review.chartSelection : panel.tally
         let focus = sum.active ? nil : hover
         if progress == 1 && focus == nil && !sum.hasItems && returnNode == nil {return frames}
         var result = [RingFrame]()
@@ -713,7 +717,7 @@ final class MapView:NSView, NSToolbarDelegate {
         p.stroke()
     }
     func chart() {
-        let sum = panel.tally
+        let sum = panel.reviewing ? panel.review.chartSelection : panel.tally
         let focus = sum.active ? nil : hover
         if recentMode != .all && current.size == 0 {
             let empty = recentMode == .small ? "没有小文件集中的目录" : current.countsEvents ? "没有匹配的目录事件" : current.countsFiles ? "没有匹配的变动文件" : "没有匹配的文件"
@@ -736,7 +740,9 @@ final class MapView:NSView, NSToolbarDelegate {
         let x = center.x-hole+5, y = center.y, width = hole*2-10
         let size = sum.hasItems ? sum.amount : n.size
         let age = sum.hasItems ? sum.age : n.age
-        let title = sum.hasItems ? "已选 \(sum.rows.count) 项" : n.summaryRow && fileMode ? n.parent?.name ?? n.name : n.name
+        let title:String
+        if sum.hasItems {title = (panel.reviewing ? "待清理 · " : "已选 ")+"\(sum.rows.count) 项"}
+        else {title = n.summaryRow && fileMode ? n.parent?.name ?? n.name : n.name}
         let amount = lens ? (age.unknown == size ? "—" : bytes(age.old)) : sum.hasItems ? current.formatted(size) : n.amount
         let lineWidth = min(width,2*sqrt(max(1,hole*hole-41*41))-6)
         let side = center.x-lineWidth/2
@@ -748,7 +754,7 @@ final class MapView:NSView, NSToolbarDelegate {
             info = size == 0 || size == age.unknown ? "时间未知" :
                 String(format:"超 1 年 · %.1f%%",Double(age.old)*100/Double(size))
         } else if sum.hasItems || focus != nil {
-            info = String(format:"%.1f%%",Double(size)*100/Double(max(1,current.size)))
+            info = String(format:"%.1f%%",Double(size)*100/Double(max(1,panel.reviewing ? root.size : current.size)))
         } else if current !== root {info = "↑  返回上级"}
         else if current.countsFiles {info = "变动文件"}
         else if current.smallGroups {
@@ -852,6 +858,11 @@ final class MapView:NSView, NSToolbarDelegate {
         window?.makeFirstResponder(self)
         press = sectorAt(point(e))
     }
+    override func mouseDragged(with e:NSEvent) {
+        guard let n = press,n.groupStart == nil,!panel.reviewing else {return}
+        press = nil
+        dragPending(panel.targets(n),e)
+    }
     override func mouseUp(with e:NSEvent) {
         let p = point(e)
         defer {press = nil; needsDisplay = true}
@@ -885,6 +896,9 @@ final class Delegate:NSObject, NSApplicationDelegate {
               let url = Bundle.main.url(forResource:name,withExtension:nil),
               let icon = NSImage(contentsOf:url),icon.isValid else {return}
         NSApp.applicationIconImage = icon
+    }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        view.panel.cleaning ? .terminateCancel : .terminateNow
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool {true}
 }
@@ -1196,17 +1210,157 @@ if CommandLine.arguments.contains("--check") {
     expect(!view.lens && !ranking.tally.active)
     expect(ranking.rows.selectionHighlightStyle == .none)
     print("三套配色与时间透视下的合计统一高亮、容量条颜色与长度、撤选通过")
-    ranking.toggleSum()
     let table = ranking.rows
-    func selectEvent(_ kind:NSEvent.EventType,_ row:Int)->NSEvent {
-        let at = table.convert(P(x:24,y:table.rect(ofRow:row).midY),to:nil)
-        return NSEvent.mouseEvent(with:kind,location:at,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    func selectEvent(_ kind:NSEvent.EventType,_ row:Int,_ flags:NSEvent.ModifierFlags = [],x:CGFloat = 24)->NSEvent {
+        let at = table.convert(P(x:x,y:table.rect(ofRow:row).midY),to:nil)
+        return NSEvent.mouseEvent(with:kind,location:at,modifierFlags:flags,timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
     }
+    if last >= 2 {
+        let directory = view.current
+        func commandClick(_ row:Int,_ x:CGFloat) {
+            window.sendEvent(selectEvent(.leftMouseDown,row,.command,x:x))
+            window.sendEvent(selectEvent(.leftMouseUp,row,.command,x:x))
+            expect(view.current === directory && ranking.tally.gesture == nil)
+        }
+        table.deselectAll(nil)
+        commandClick(0,78)
+        commandClick(2,24)
+        expect(ranking.tally.rows == IndexSet([0,2]))
+        commandClick(0,112)
+        expect(ranking.tally.rows == IndexSet(integer:2))
+        expect(ranking.cancelSelection())
+        table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)
+        commandClick(2,96)
+        expect(ranking.tally.rows == IndexSet([0,2]))
+        expect(ranking.targets(view.rankedNode(2)).count == 2)
+        let key = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,timestamp:0,
+            windowNumber:window.windowNumber,context:nil,characters:"\u{7f}",charactersIgnoringModifiers:"\u{7f}",isARepeat:false,keyCode:51)!
+        expect(window.performKeyEquivalent(with:key) && ranking.pending.entries.count == 2)
+        ranking.undoPending()
+        expect(ranking.cancelSelection() && ranking.pending.entries.isEmpty)
+        print("默认列表 ⌘ 跨行加选、撤选、保留原单选、整组加入及撤销通过")
+    }
+    ranking.toggleSum()
     table.mouseDown(with:selectEvent(.leftMouseDown,0))
     table.mouseDragged(with:selectEvent(.leftMouseDragged,last))
     table.mouseUp(with:selectEvent(.leftMouseUp,last))
     expect(ranking.tally.amount == expected && ranking.tally.gesture == nil)
+    do {
+        let context = table.menu(for:selectEvent(.rightMouseDown,0))!
+        let command = context.items.first{$0.action == #selector(RankPanel.changePending(_:))}!
+        expect(last == 0 || command.title.contains("\(last+1) 项"))
+        expect(ranking.validateMenuItem(command))
+        ranking.changePending(command)
+        expect(ranking.pending.amount == expected && ranking.pending.entries.count == last+1)
+        ranking.undoPending()
+        expect(ranking.pending.entries.isEmpty)
+        expect(!ranking.addSelection.isHidden && ranking.timeMenu.isHidden)
+        ranking.addSelection.performClick(nil)
+        expect(ranking.pending.amount == expected)
+        ranking.undoPending()
+        let shortcut = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,timestamp:0,
+            windowNumber:window.windowNumber,context:nil,characters:"\u{7f}",charactersIgnoringModifiers:"\u{7f}",isARepeat:false,keyCode:51)!
+        expect(window.performKeyEquivalent(with:shortcut))
+        expect(ranking.pending.amount == expected && ranking.pending.entries.count == last+1)
+        ranking.collect(ranking.targets(nil))
+        expect(ranking.pending.entries.count == last+1)
+        let review = ranking.review
+        func capture(_ name:String) {
+            shell.view.layoutSubtreeIfNeeded()
+            let snap = shell.view.bitmapImageRepForCachingDisplay(in:shell.view.bounds)!
+            shell.view.cacheDisplay(in:shell.view.bounds,to:snap)
+            if let dir = ProcessInfo.processInfo.environment["ORBIT_CHECK_PREVIEW"] {
+                try? snap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:dir).appendingPathComponent(name+".png"))
+            }
+        }
+        capture("tray")
+        let origin = table.convert(P(x:120,y:table.rect(ofRow:0).midY),to:nil)
+        let dock = ranking.tray.convert(ranking.tray.bounds,to:body)
+        let near = P(x:dock.midX,y:dock.maxY+90)
+        let expanded = PendingReceiver.position(near,in:body.bounds,dock:dock)
+        expect(expanded.contains(dock) && near.y-expanded.maxY >= PendingReceiver.gap)
+        for start in [P(x:8,y:8),P(x:body.bounds.width-5,y:body.bounds.height-5),view.center] {
+            let target = PendingReceiver.position(start,in:body.bounds,dock:dock)
+            expect(body.bounds.contains(target) && target.minY == dock.minY && target.width == dock.width)
+        }
+        ranking.undoPending()
+        expect(ranking.pending.entries.isEmpty)
+        let closeStart = P(x:dock.midX,y:dock.maxY+6)
+        expect(ranking.beginPendingDrag(ranking.targets(nil),at:body.convert(closeStart,to:nil)))
+        let compact = ranking.receiver!
+        expect(!compact.receive(at:P(x:dock.midX,y:dock.maxY-2)))
+        ranking.endPendingDrag()
+        RunLoop.current.run(until:Date().addingTimeInterval(0.24))
+        expect(compact.superview == nil && ranking.pending.entries.isEmpty && !ranking.tray.isHidden)
+        for accept in [false,true] {
+            expect(ranking.beginPendingDrag(ranking.targets(nil),at:origin))
+            let receiver = ranking.receiver!
+            expect(ranking.tray.isHidden && receiver.frame.minY == dock.minY)
+            RunLoop.current.run(until:Date().addingTimeInterval(0.26))
+            expect(receiver.frame.height > dock.height && receiver.frame.minY == dock.minY)
+            expect(!receiver.receive(at:body.convert(origin,from:nil)))
+            if accept {
+                capture("drag")
+                expect(receiver.receive(at:P(x:receiver.frame.midX+76,y:receiver.frame.maxY-36)))
+            }
+            ranking.endPendingDrag()
+            RunLoop.current.run(until:Date().addingTimeInterval(0.12))
+            if accept && !view.reduceMotion {capture("return")}
+            RunLoop.current.run(until:Date().addingTimeInterval(0.27))
+            expect(receiver.superview == nil && ranking.dragNodes.isEmpty && !ranking.tray.isHidden && ranking.tray.alphaValue == 1)
+            expect(ranking.pending.amount == (accept ? expected : 0))
+        }
+        print("底部展开、防误触距离、空手收回、带项目收回和入口恢复通过")
+        ranking.openPending()
+        expect(ranking.reviewing && review.selection.amount == expected)
+        capture("review")
+        let oldAppearance = NSApp.appearance
+        NSApp.appearance = NSAppearance(named:.darkAqua)
+        capture("review-dark")
+        NSApp.appearance = oldAppearance
+        let hold = review.hold
+        // --check scans the working directory. Never invoke the production handler.
+        let originalCompletion = hold.completed
+        originalCompletion?()
+        expect(!ranking.cleaning && ranking.pending.amount == expected)
+        var callbacks:[Bool] = []
+        hold.completed = {callbacks.append(hold.permanent)}
+        defer {hold.completed = originalCompletion}
+        hold.mouseDown(with:selectEvent(.leftMouseDown,0))
+        hold.advance(hold.started+0.6)
+        expect(hold.progress.doubleValue > 0 && hold.timer != nil)
+        hold.mouseUp(with:selectEvent(.leftMouseUp,0))
+        expect(hold.timer == nil && hold.progress.isHidden)
+        for permanent in [false,true] {
+            if permanent {review.switchMode()}
+            hold.mouseDown(with:selectEvent(.leftMouseDown,0))
+            hold.advance(hold.started+1.3)
+            expect((hold.timer != nil) == permanent)
+            hold.advance(hold.started+2.1)
+            expect(hold.timer == nil && callbacks == (permanent ? [false,true] : [false]))
+            expect(ranking.pending.amount == expected)
+        }
+        review.clearAll()
+        expect(ranking.pending.entries.isEmpty && !hold.isEnabled)
+        ranking.undoPending()
+        expect(ranking.pending.amount == expected)
+        ranking.closePending()
+        let removed = ranking.pending.entries[0].node
+        ranking.pending.finish([ObjectIdentifier(removed)])
+        expect(!ranking.pending.canUndo && ranking.pending.checked.isEmpty && !ranking.pending.contains(removed))
+        let restored = ranking.pending.restored(in:view.root)
+        expect(restored.entries.count == last && restored.checked.isEmpty)
+        ranking.pending = PendingList()
+        ranking.refreshPending()
+        let leaf = Node("子项",10), folder = Node("目录",[leaf])
+        let root = Node("根",[folder])
+        var list = PendingList()
+        list.change([leaf,folder,root],remove:false)
+        expect(list.entries.count == 1 && list.contains(folder))
+        print("待清理多选菜单、⌘⌫、去重、审阅、取消、两种按住确认回调和撤销通过")
+    }
     expect(ranking.cancelSelection())
+    expect(ranking.sumButton.title == "选择" && ranking.addSelection.isHidden && !ranking.timeMenu.isHidden)
     print("延时卡片、相邻预览、连续拖选、回退、范围合计、时间透视与几何不变通过")
     for mode in [1,2,0] {
         styles.apply(mode)

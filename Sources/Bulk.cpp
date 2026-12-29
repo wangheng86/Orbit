@@ -160,7 +160,7 @@ struct Engine {
         uint64_t id = 0;
         int64_t size = 0;
         uint8_t note = 0;
-        uint32_t modified = 0, accessed = 0, created = 0;
+        uint32_t modified = 0, accessed = 0, created = 0, nanos = 0;
         if (rec && !rec->error && (rec->attrs.commonattr & common) == common &&
             (rec->type != VREG || (rec->attrs.fileattr & fileAttrs) == fileAttrs)) {
             type = rec->type;
@@ -170,7 +170,10 @@ struct Engine {
             size = std::max<int64_t>(0,rec->allocated);
             // Optional attributes must not turn into per-entry stat calls on other filesystems.
             if (rec->attrs.commonattr & ATTR_CMN_CRTIME) created = seconds(rec->created.tv_sec);
-            if (rec->attrs.commonattr & ATTR_CMN_MODTIME) modified = seconds(rec->modified.tv_sec);
+            if (rec->attrs.commonattr & ATTR_CMN_MODTIME) {
+                modified = seconds(rec->modified.tv_sec);
+                nanos = rec->modified.tv_nsec;
+            }
             if (rec->attrs.commonattr & ATTR_CMN_ACCTIME) accessed = seconds(rec->accessed.tv_sec);
             if (rec->device != device) note = 2;
         } else {
@@ -187,6 +190,7 @@ struct Engine {
                 size = std::max<int64_t>(0,st.st_blocks)*512;
                 created = seconds(st.st_birthtimespec.tv_sec);
                 modified = seconds(st.st_mtimespec.tv_sec);
+                nanos = st.st_mtimespec.tv_nsec;
                 accessed = seconds(st.st_atimespec.tv_sec);
             }
         }
@@ -196,7 +200,7 @@ struct Engine {
         size_t len = strlen(name)+1;
         auto stored = w.names.take(len);
         memcpy(stored,name,len);
-        OrbitEntry e{stored,nullptr,0,0,note,uint8_t((bits & SF_DATALESS) != 0),0,modified,accessed,created,id};
+        OrbitEntry e{stored,nullptr,0,0,note,uint8_t((bits & SF_DATALESS) != 0),0,modified,accessed,created,id,nanos,device};
         if (note) ++skipped;
         else if (type == VDIR) {
             e.folder = 1;
@@ -375,6 +379,7 @@ extern "C" void *orbit_scan(int fd,int workers,int legacy,uint32_t cutoff,const 
     engine->workers.reset(new Worker[workers]);
     root->folder = 1;
     root->fileID = info.st_ino;
+    root->device = info.st_dev;
     engine->jobs.push_back({fd,root,initialArea(limitedRoot),1.0});
     std::vector<std::thread> pool;
     for (int i=0;i<workers;++i)

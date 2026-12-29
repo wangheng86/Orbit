@@ -17,6 +17,8 @@ typedef struct OrbitEntry {
     // Whole Unix seconds at enumeration, zero when unavailable.
     uint32_t modified, accessed, created;
     uint64_t fileID;
+    uint32_t modifiedNanos;
+    int32_t device;
 } OrbitEntry;
 typedef struct {
     int64_t files, folders, skipped, links, duplicates, allocated, batches, fallback, excluded;

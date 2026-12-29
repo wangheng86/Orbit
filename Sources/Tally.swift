@@ -62,13 +62,23 @@ extension RankPanel {
     }
     func setSum(_ active:Bool) {
         tally = Tally(active:active)
-        sumButton.title = active ? "完成" : "合计"
-        sumButton.toolTip = active ? "结束合计，清除选择" : map?.current.tallyHint ?? "连续拖选多项，查看合计占用"
+        sumButton.title = active ? "完成" : "选择"
+        sumButton.toolTip = active ? "完成并清除选择" : map?.current.tallyHint ?? "连续拖选多项，查看合计占用"
         map?.clearFocus()
         updateTally()
     }
+    @objc func collectSelection() {
+        guard tally.hasItems,!reviewing else {return}
+        collect(targets(nil))
+    }
     private func updateTally() {
         guard let map else {return}
+        let canAdd = tally.hasItems && !map.current.directoryReport
+        if addSelection.isHidden == canAdd {
+            addSelection.isHidden = !canAdd
+            timeMenu.isHidden = canAdd || map.current.directoryReport
+            needsLayout = true
+        }
         if tally.active {
             summary.stringValue = tally.hasItems ? "已选 \(tally.rows.count) 项 · "+map.current.formatted(tally.amount) : "拖选多项"
             summary.toolTip = summary.stringValue+(map.current.countsEvents ? "，仅合计可归属的事件" : map.current.countsFiles ? "，合计不同的变动文件" : "，仅合计已统计占用")

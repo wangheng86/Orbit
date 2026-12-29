@@ -27,7 +27,7 @@ final class RankingTable:NSTableView {
         return panel?.tally.active == true ? self : hit
     }
     override func acceptsFirstMouse(for event:NSEvent?)->Bool {
-        panel?.tally.active == true || super.acceptsFirstMouse(for:event)
+        panel?.tally.active == true || event?.modifierFlags.contains(.command) == true || super.acceptsFirstMouse(for:event)
     }
     func inspect(_ index:Int,immediate:Bool = false) {
         guard let map=panel?.map,map.progress==1,map.intro==1 else {return}
@@ -37,25 +37,44 @@ final class RankingTable:NSTableView {
         if map.hover !== n {map.hover = n; map.needsDisplay = true}
         map.inspector.request(cell,in:map,immediate:immediate)
     }
+    private var startPoint:NSPoint?
+    private var selectingWithMouse = false
     override func mouseDown(with event:NSEvent) {
+        selectingWithMouse = false
+        startPoint = event.locationInWindow
         let index = row(at:convert(event.locationInWindow,from:nil))
         guard let panel,index>=0,panel.tally.active || event.modifierFlags.contains(.command) else {
             super.mouseDown(with:event);return
         }
+        selectingWithMouse = true
+        let prior = selectedRow
         window?.makeFirstResponder(self)
+        if !panel.tally.active,let map = panel.map,map.rankedNode(prior) != nil {
+            panel.setSum(true)
+            panel.tally.replace(IndexSet(integer:prior),lookup:map.rankedNode)
+            panel.tally.anchor = prior
+        }
         panel.beginRange(index,extend:event.modifierFlags.contains(.shift))
         deselectAll(nil)
     }
     override func mouseDragged(with event:NSEvent) {
         guard let panel,panel.tally.gesture != nil else {return}
+        if let startPoint,let gesture = panel.tally.gesture,gesture.base.contains(gesture.start),
+           abs(event.locationInWindow.x-startPoint.x)>6,abs(event.locationInWindow.y-startPoint.y)<10 {
+            selectingWithMouse = false
+            panel.endDrag(cancel:true)
+            panel.map?.dragPending(panel.targets(nil),event)
+            return
+        }
         autoscroll(with:event)
         let p = convert(event.locationInWindow,from:nil)
         let r = row(at:p)
         panel.dragRange(r>=0 ? r : p.y < visibleRect.midY ? 0 : numberOfRows-1)
     }
     override func mouseUp(with event:NSEvent) {
-        guard let panel,panel.tally.gesture != nil else {super.mouseUp(with:event);return}
-        panel.endDrag(cancel:false)
+        guard selectingWithMouse else {super.mouseUp(with:event);return}
+        selectingWithMouse = false
+        panel?.endDrag(cancel:false)
     }
     override func menu(for event:NSEvent)->NSMenu? {
         panel?.map?.inspector.dismiss()
@@ -103,7 +122,7 @@ final class RankingTable:NSTableView {
         }
     }
     override func flagsChanged(with event:NSEvent) {
-        if !event.modifierFlags.contains(.shift) {panel?.endDrag(cancel:false)}
+        if !selectingWithMouse && !event.modifierFlags.contains(.shift) {panel?.endDrag(cancel:false)}
         super.flagsChanged(with:event)
     }
 }
@@ -249,7 +268,10 @@ final class RankCell:NSTableCellView {
         let focused = !tally.active && map.hover === node
         finder.isHidden = !focused
         finder.contentTintColor = .controlAccentColor
-        arrow.isHidden = tally.active || focused || !hasArrow
+        let queued = map.panel.pending.contains(node)
+        arrow.image = NSImage(systemSymbolName:queued ? "shippingbox.fill" : node.folder ? "chevron.right" : "arrow.turn.down.right",accessibilityDescription:nil)
+        arrow.contentTintColor = queued ? .controlAccentColor : .tertiaryLabelColor
+        arrow.isHidden = focused || (!queued && (tally.active || !hasArrow))
         let active = marked || focused || (!tally.active && node.folder && map.hover.map{node.contains($0)} == true)
         name.font = .systemFont(ofSize:13,weight:active ? .bold : .medium)
     }
@@ -324,7 +346,7 @@ final class RankCell:NSTableCellView {
         arrow.image = NSImage(systemSymbolName:item.folder ? "chevron.right" : "arrow.turn.down.right",accessibilityDescription:nil)
         panel = map.panel
         hasArrow = item.folder || item.parent !== owner
-        check.setAccessibilityLabel("合计 "+name.stringValue)
+        check.setAccessibilityLabel("选择 "+name.stringValue)
         detail = map.diskURL(item)?.path ?? item.path.map(\.name).joined(separator:"/")
         lastUse = nil
         let url = item.canQueryUsage ? map.diskURL(item) : nil
@@ -356,7 +378,15 @@ private final class PanelBacking:NSView {
 final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSource {
     var usage = UsageLookup()
     var tally = Tally()
-    let sumButton = NSButton(title:"合计",target:nil,action:nil)
+    var pending = PendingList()
+    var cleaning = false
+    let tray = PendingTray()
+    let review = PendingReview()
+    var reviewing:Bool {!review.isHidden}
+    var dragNodes:[Node] = []
+    var receiver:PendingReceiver?
+    let addSelection = NSButton(title:"加入待清理",target:nil,action:nil)
+    let sumButton = NSButton(title:"选择",target:nil,action:nil)
     private let backing = PanelBacking()
     weak var map:MapView?
     let rows = RankingTable()
@@ -389,6 +419,8 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         for field in [summary,empty] {field.font = .systemFont(ofSize:12)}
         empty.alignment = .center
         rows.panel = self
+        rows.setDraggingSourceOperationMask(.copy,forLocal:true)
+        rows.setDraggingSourceOperationMask([],forLocal:false)
         rows.headerView = nil
         rows.style = .inset
         // Keep AppKit selection and keyboard navigation, draw one tint in RankCell.
@@ -437,6 +469,17 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         sumButton.bezelStyle = .rounded
         sumButton.toolTip = "连续拖选多项，查看合计占用"
         for v:NSView in [upButton,heading,total,folderButton,map.rankingControl,summary,sumButton,timeMenu,scroll,empty] {addSubview(v)}
+        addSelection.controlSize = .small
+        addSelection.bezelStyle = .rounded
+        addSelection.target = self
+        addSelection.action = #selector(collectSelection)
+        addSelection.toolTip = "将已选项目加入待清理（⌘⌫）"
+        addSelection.isHidden = true
+        addSubview(addSelection)
+        tray.setup(self)
+        addSubview(tray)
+        review.setup(self)
+        addSubview(review)
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self,selector:#selector(scrolled),name:NSView.boundsDidChangeNotification,object:scroll.contentView)
         for event in [NSNotification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
@@ -457,6 +500,19 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
             UserDefaults.standard.set(value,forKey:"OrbitTimeMetric")
         }
         refreshDates()
+    }
+    func tableView(_ tableView:NSTableView,pasteboardWriterForRow row:Int)->NSPasteboardWriting? {
+        guard let node = map?.rankedNode(row),node.groupStart == nil,!node.summaryRow else {return nil}
+        let data = NSPasteboardItem()
+        data.setString("preview",forType:PendingTray.typeID)
+        return data
+    }
+    func tableView(_ tableView:NSTableView,draggingSession session:NSDraggingSession,willBeginAt screenPoint:NSPoint,forRowIndexes indexes:IndexSet) {
+        guard let window else {return}
+        beginPendingDrag(indexes.compactMap{map?.rankedNode($0)},at:window.mouseLocationOutsideOfEventStream)
+    }
+    func tableView(_ tableView:NSTableView,draggingSession session:NSDraggingSession,endedAt screenPoint:NSPoint,operation:NSDragOperation) {
+        endPendingDrag()
     }
     func numberOfRows(in tableView:NSTableView)->Int {map?.rowCount ?? 0}
     func tableView(_ tableView:NSTableView,viewFor tableColumn:NSTableColumn?,row:Int)->NSView? {
@@ -505,18 +561,22 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         folderButton.frame = R(x:grid.action-15,y:13,width:30,height:32)
         map?.rankingControl.frame = R(x:grid.margin,y:53,width:w-2*grid.margin,height:30)
         timeMenu.frame = R(x:w-grid.margin-87,y:87,width:90,height:23)
-        sumButton.frame = R(x:timeMenu.isHidden ? w-grid.margin-54 : timeMenu.frame.minX-58,y:87,width:54,height:23)
+        addSelection.frame = timeMenu.frame
+        sumButton.frame = R(x:timeMenu.isHidden && addSelection.isHidden ? w-grid.margin-54 : timeMenu.frame.minX-58,y:87,width:54,height:23)
         summary.frame = R(x:grid.margin-2,y:91,width:sumButton.frame.minX-grid.margin-4,height:19)
         // The native inset style contributes ten points above the first row.
-        scroll.frame = R(x:0,y:107,width:w,height:max(0,bounds.height-128))
+        scroll.frame = R(x:0,y:107,width:w,height:max(0,bounds.height-169))
+        tray.frame = R(x:14,y:bounds.height-53,width:w-28,height:40)
+        review.frame = bounds
         rows.sizeLastColumnToFit()
         empty.frame = R(x:6,y:156,width:w-12,height:24)
         updatePage()
     }
     func show(_ y:CGFloat = 0) {
         guard let map else {return}
+        closePending()
         tally = Tally()
-        sumButton.title = "合计"
+        sumButton.title = "选择"
         sumButton.toolTip = "连续拖选多项，查看合计占用"
         summary.toolTip = nil
         map.updateAgeSummary()
@@ -527,6 +587,7 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         heading.stringValue = map.current.name
         heading.toolTip = map.current.name
         total.stringValue = map.current.amount
+        addSelection.isHidden = true
         timeMenu.isHidden = map.current.directoryReport
         sumButton.toolTip = map.current.tallyHint
         needsLayout = true
@@ -661,8 +722,8 @@ final class ScanMeter:NSView {
 final class Footer:NSView {
     let status = NSTextField(labelWithString:"")
     let meter = ScanMeter(frame:.zero)
-    let lock = NSImageView(image:NSImage(systemSymbolName:"lock",accessibilityDescription:"只读")!)
-    let readOnly = NSTextField(labelWithString:"只读")
+    let lock = NSImageView(image:NSImage(systemSymbolName:"lock",accessibilityDescription:"扫描只读")!)
+    let readOnly = NSTextField(labelWithString:"扫描只读")
     let age = NSButton(title:"超 1 年未修改",target:nil,action:nil)
     let message = NSTextField(labelWithString:"")
     private var reset:Timer?
@@ -701,8 +762,8 @@ final class Footer:NSView {
         age.frame = R(x:w-96-buttonWidth,y:8,width:buttonWidth,height:24)
         status.frame = R(x:14,y:11,width:max(1,w-116-(meter.isHidden ? buttonWidth : length)),height:18)
         message.frame = status.frame
-        lock.frame = R(x:w-61,y:13,width:14,height:14)
-        readOnly.frame = R(x:w-42,y:11,width:28,height:18)
+        lock.frame = R(x:w-82,y:13,width:14,height:14)
+        readOnly.frame = R(x:w-64,y:11,width:54,height:18)
     }
 }
 

@@ -4,8 +4,43 @@ import AppKit
 final class OrbitWindow:NSWindow {
     weak var map:MapView?
     var swipe = SwipeNavigation()
+    override func performKeyEquivalent(with event:NSEvent)->Bool {
+        if event.keyCode == 51,event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command,
+           let panel = map?.panel,!panel.reviewing {
+            if !event.isARepeat {panel.collect(panel.targets(nil))}
+            return true
+        }
+        return super.performKeyEquivalent(with:event)
+    }
+    // Keep the complete Command gesture on the row, even over a cell button.
+    private weak var commandRows:RankingTable?
     override func sendEvent(_ event:NSEvent) {
         if let map {
+            if event.type == .leftMouseDown {
+                commandRows = nil
+                let rows = map.panel.rows
+                if event.modifierFlags.contains(.command),!event.modifierFlags.contains(.control),
+                   !map.panel.reviewing,!rows.isHiddenOrHasHiddenAncestor,!map.scanning,
+                   map.panel.receiver == nil,attachedSheet == nil {
+                    let point = rows.convert(event.locationInWindow,from:nil)
+                    if rows.visibleRect.contains(point),rows.row(at:point) >= 0 {
+                        commandRows = rows
+                        rows.mouseDown(with:event)
+                        return
+                    }
+                }
+            } else if let rows = commandRows {
+                if event.type == .leftMouseDragged {
+                    rows.mouseDragged(with:event)
+                    if map.panel.tally.gesture == nil {commandRows = nil}
+                    return
+                }
+                if event.type == .leftMouseUp {
+                    commandRows = nil
+                    rows.mouseUp(with:event)
+                    return
+                }
+            }
             if event.type == .scrollWheel {
                 guard map.navigationEnabled,event.modifierFlags.intersection([.control,.command,.shift]).isEmpty else {
                     swipe.reset()
@@ -22,6 +57,7 @@ final class OrbitWindow:NSWindow {
             } else if event.type == .flagsChanged {
                 map.optionHeld = event.modifierFlags.contains(.option)
             } else if event.type == .keyDown && event.keyCode == 53 {
+                if map.panel.reviewing {map.panel.review.back();return}
                 if map.recent.cancel() {return}
                 if map.divider?.grip.cancelDrag() == true || map.panel.cancelSelection() {return}
                 if map.inspector.visible {
@@ -34,6 +70,8 @@ final class OrbitWindow:NSWindow {
     }
     override func resignKey() {
         swipe.reset()
+        commandRows = nil
+        map?.panel.review.hold.cancel()
         map?.optionHeld = false
         map?.inspector.dismiss()
         _ = map?.divider?.grip.cancelDrag()
@@ -179,7 +217,7 @@ extension MapView {
         let button = footer.age
         button.isHidden = source == nil || scanning || current.directoryReport
         guard !button.isHidden else {footer.needsLayout=true;return}
-        let sum = panel.tally
+        let sum = panel.reviewing ? panel.review.selection : panel.tally
         let age = sum.hasItems ? sum.age : current.age
         let scope = sum.hasItems ? "所选" : "当前"
         button.title = (lens ? "蓝新 · 橙旧   " : "⌥  ") + "超 1 年未修改 " + bytes(age.old)

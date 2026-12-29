@@ -74,7 +74,13 @@ extension RankPanel:NSMenuItemValidation {
         map.go(node.folder ? node : node.parent)
     }
     func validateMenuItem(_ item:NSMenuItem)->Bool {
-        guard let map,map.source != nil else {return false}
+        guard let map,map.source != nil,!cleaning else {return false}
+        if item.action == #selector(undoPending) {return pending.canUndo}
+        if item.action == #selector(openPending) {return !reviewing && !map.scanning}
+        if item.action == #selector(changePending(_:)) {
+            let nodes = targets(item.representedObject as? Node)
+            return !nodes.isEmpty && nodes.allSatisfy{map.root.contains($0) && $0 !== map.root && $0.groupStart == nil && !$0.summaryRow}
+        }
         if item.action == #selector(previousVisit) {return map.navigationEnabled && map.history.canBack}
         if item.action == #selector(nextVisit) {return map.navigationEnabled && map.history.canForward}
         if item.action == #selector(returnToParent) {return map.current !== map.root}
@@ -102,6 +108,16 @@ extension RankPanel:NSMenuItemValidation {
             add("在 Finder 中打开当前目录",#selector(openDirectory),"folder")
             menu.addItem(.separator())
         }
+        let selection = targets(node)
+        let remove = node != nil && !selection.isEmpty && selection.allSatisfy{pending.contains($0)}
+        let suffix = node != nil && selection.count > 1 ? "（\(selection.count) 项）" : ""
+        let whole = node?.folder == true && map?.recentScope != nil ? "（整个文件夹）" : ""
+        add(remove ? "从待清理中移除"+suffix : "加入待清理"+suffix+whole,#selector(changePending(_:)),remove ? "shippingbox" : "shippingbox.fill",remove ? "" : "\u{7f}").tag = remove ? 1 : 0
+        if node == nil {
+            add("查看待清理",#selector(openPending),"shippingbox")
+            add("撤销待清理更改",#selector(undoPending),"arrow.uturn.backward","z")
+        }
+        menu.addItem(.separator())
         add("在 Finder 中显示",#selector(revealItem),"magnifyingglass","\r")
         menu.addItem(.separator())
         add("复制路径",#selector(copyItem),"doc.on.doc","c").keyEquivalentModifierMask = [.command,.option]
