@@ -234,23 +234,21 @@ final class RankCell:NSTableCellView {
         }
         fill.layer?.backgroundColor = (map.lens ? map.resolved(MapView.recentInk) : color).cgColor
         let tally = map.panel.tally
-        let marked = tally.contains(node)
+        let selected = map.rankedNode(map.panel.rows.selectedRow) === node
+        let marked = tally.active ? tally.contains(node) : selected
         // Selection is independent of both the branch palette and the time lens.
         // Keep the fill opaque and avoid darkening its track twice.
         meter.layer?.backgroundColor = NSColor(white:map.dark ? 1 : 0,alpha:marked ? 0.055 : 0.08).cgColor
         check.isHidden = !tally.active
         check.state = marked ? .on : .off
         icon.isHidden = tally.active
-        let flash = map.returnNode === node ? map.returnStrength : 0
-        if tally.active {
-            highlight = marked ? NSColor.controlAccentColor.withAlphaComponent(map.dark ? 0.16 : 0.09) : nil
-        } else {
-            highlight = flash>0 ? color.withAlphaComponent(0.24*flash) : nil
-        }
-        keyboardFocus = tally.active && map.rankedNode(map.panel.rows.selectedRow) === node
+        let flash = !tally.active && map.returnNode === node ? map.returnStrength : 0
+        let strength = marked ? 1 : flash
+        highlight = strength > 0 ? NSColor.controlAccentColor.withAlphaComponent((map.dark ? 0.16 : 0.09)*strength) : nil
+        keyboardFocus = tally.active && selected
         let focused = !tally.active && map.hover === node
         finder.isHidden = !focused
-        finder.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .controlAccentColor
+        finder.contentTintColor = .controlAccentColor
         arrow.isHidden = tally.active || focused || !hasArrow
         let active = marked || focused || (!tally.active && node.folder && map.hover.map{node.contains($0)} == true)
         name.font = .systemFont(ofSize:13,weight:active ? .bold : .medium)
@@ -344,9 +342,7 @@ private final class PanelBacking:NSView {
 
 final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSource {
     var usage = UsageLookup()
-    var tally = Tally() {
-        didSet {rows.selectionHighlightStyle = tally.active ? .none : .regular}
-    }
+    var tally = Tally()
     let sumButton = NSButton(title:"合计",target:nil,action:nil)
     private let backing = PanelBacking()
     weak var map:MapView?
@@ -382,6 +378,8 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         rows.panel = self
         rows.headerView = nil
         rows.style = .inset
+        // Keep AppKit selection and keyboard navigation, draw one tint in RankCell.
+        rows.selectionHighlightStyle = .none
         rows.backgroundColor = .clear
         rows.intercellSpacing = NSSize(width:4,height:0)
         rows.allowsColumnReordering = false

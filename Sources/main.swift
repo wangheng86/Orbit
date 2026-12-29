@@ -1104,7 +1104,7 @@ if CommandLine.arguments.contains("--check") {
     view.optionHeld = false
     ranking.toggleSum()
     expect(!view.lens && !ranking.tally.active)
-    expect(ranking.rows.selectionHighlightStyle == .regular)
+    expect(ranking.rows.selectionHighlightStyle == .none)
     print("三套配色与时间透视下的合计统一高亮、容量条颜色与长度、撤选通过")
     ranking.toggleSum()
     let table = ranking.rows
@@ -1125,7 +1125,27 @@ if CommandLine.arguments.contains("--check") {
         shell.view.cacheDisplay(in:shell.view.bounds,to:snap)
         if mode != 0 {expect(view.dark == (mode == 2))}
         expect(snap.pixelsWide > 0)
+        table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)
+        view.clearFocus()
+        guard let single = table.view(atColumn:0,row:0,makeIfNecessary:true) as? RankCell else {exit(1)}
+        let tint = single.highlight
+        let bar = single.fill.layer?.backgroundColor
+        expect(tint != nil && tint?.alphaComponent == (view.dark ? 0.16 : 0.09))
+        expect(single.backgroundStyle != .emphasized)
+        if last > 0 {
+            table.inspect(1)
+            expect(single.highlight == tint && table.selectedRow == 0)
+            table.selectRowIndexes(IndexSet(integer:1),byExtendingSelection:false)
+            expect(single.highlight == nil)
+        }
+        table.deselectAll(nil)
+        expect(single.highlight == nil)
+        ranking.toggleRow(0)
+        expect(single.highlight == tint && single.fill.layer?.backgroundColor == bar)
+        ranking.setSum(false)
+        expect(single.highlight == nil)
     }
+    print("普通选择、移动指针、切换行、撤选与合计在浅色和深色下的高亮及容量条一致")
     _ = render()
     let s = view.sectors.first{$0.level == 0 && $0.node.folder}!
     let theta = (s.start+s.end)*Double.pi
