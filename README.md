@@ -160,6 +160,14 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 **小文件很多**可选每组至少 100、1,000 或 10,000 个文件。从最深的目录开始，满足门槛的小文件单独成组，剩余文件向上汇总。「全部目录」列出互不重复的各组，「当前层级」按目录树汇总。未达到门槛的零散文件保留在「全部占用」里。识别结果仅供检查，文件数量与清理安全性无关。
 
+## 本地应用归属（开发版）
+
+在排行中悬停或选中一行按空格，或者停在旭日图的单个扇区上。对能匹配到的项目，信息卡片在占用下方显示关联产品、数据类型和判断依据。普通项目与合并统计保留原来的卡片。
+
+- **目录规则**依据完整的标准路径区分模型、项目归档、构建产物、数据库等。例如 Xcode 的 Archives 与 DerivedData 会显示不同用途。规则匹配不代表已安装或仍在使用。
+- **标识匹配、沙盒声明、共享组声明**来自本机应用包与组件。多版本匹配有歧义时不选默认应用。共享目录可关联多个声明方。仅名称相符时显示「可能关联」。
+- 仅卡片需要时在后台读取本机应用元数据，扫描和生成排行不建立归属索引。首次核对共享组可能稍有等待。结果仅在当前扫描中复用，更新应用后可重新扫描。无需开启 AI，悬停不会发送数据，也不会触发清理。关联关系和目录类型不能证明某项可删除。
+
 ## 时间与占用
 
 将鼠标停在任一层扇区上约 0.35 秒，[信息卡片](docs/images/card-dark.png) 会在图表的对角显示路径、大小、占比和时间。悬停「其余」可查看合并的项目数和总占用。隐藏排行后也能查看卡片。
@@ -271,6 +279,7 @@ xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 | [RecentBar.swift](Sources/RecentBar.swift) · [RecentJournal.swift](Sources/RecentJournal.swift) · [Recent.hpp](Sources/Recent.hpp) | 图表下方的时间筛选、按卷回放系统事件、匹配扫描结果与目录汇总 |
 | [Tree.swift](Sources/Tree.swift) · [Colors.swift](Sources/Colors.swift) | 扇区布局、小项合并、文件排行、OKLCH 分支配色和 OKLab 插值 |
 | [Themes.swift](Sources/Themes.swift) · [Navigation.swift](Sources/Navigation.swift) · [Interactions.swift](Sources/Interactions.swift) | 主题选择、历史导航、触控板手势与悬停卡片 |
+| [AppAttribution.swift](Sources/AppAttribution.swift) · [AttributionIndex.swift](Sources/AttributionIndex.swift) | 本地目录规则、应用与组件索引、签名声明和共享组核对 |
 | [main.swift](Sources/main.swift) · [Interface.swift](Sources/Interface.swift) | AppKit 窗口、旭日图、原生表格、扫描进度和界面检查 |
 | [Activity.swift](Sources/Activity.swift) · [Tally.swift](Sources/Tally.swift) | 时间信息、异步查询、范围选择与合计 |
 | [Welcome.swift](Sources/Welcome.swift) · [Render.swift](Design/AppIcon/Render.swift) | 启动动画与多尺寸图标生成 |

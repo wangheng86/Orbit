@@ -93,6 +93,14 @@ final class InspectionCard:NSView {
     weak var item:Node?
     private var delay:Timer?
     private var lookup:Operation?
+    private var attributionTask:Task<Void,Never>?
+    private var index:AttributionIndex?
+    private var indexScan:UUID?
+    #if ORBIT_TEST
+    var hasAttributionIndex:Bool {index != nil}
+    #endif
+    private weak var classified:Node?
+    private(set) var attribution:AppAttribution?
     private var pointer:NSPoint?
     var onChart:Bool {pointer != nil}
     private var lines:[String] = []
@@ -106,13 +114,54 @@ final class InspectionCard:NSView {
         delay = nil
         lookup?.cancel()
         lookup = nil
+        clearAttribution()
         pointer = nil
         isHidden = true
         item = nil
     }
+    private func clearAttribution() {
+        attributionTask?.cancel()
+        attributionTask = nil
+        classified = nil
+        attribution = nil
+    }
+
+    // Run only after the preview delay or explicit Space. Row binding, scrolling and
+    // scanning never walk installed apps. Refreshing a usage date retains this result.
+    private func classify(_ node:Node,in map:MapView) {
+        guard classified !== node else {return}
+        clearAttribution()
+        classified = node
+        guard !map.scanning,node.canQueryUsage,node.groupStart == nil,
+              let path = map.diskURL(node)?.path,
+              let query = AttributionRequest.make(path:path,folder:node.folder) else {return}
+        attribution = query.initial
+        guard query.initial.basis == .pending else {return}
+        let scan = map.workspace.scanID
+        if indexScan != scan {
+            index = AttributionIndex(limited:map.lastScope ?? map.limited)
+            indexScan = scan
+        }
+        guard let index else {return}
+        attributionTask = Task(priority:.utility) { [weak self,weak map,weak node] in
+            guard let result = try? await index.resolve(query),!Task.isCancelled,
+                  let self,let map,let node,self.visible,self.item === node,self.classified === node,
+                  !map.scanning,map.workspace.scanID == scan else {return}
+            // All async states occupy exactly two rows. Do not move the card under the pointer.
+            self.attribution = result
+            self.refreshDetails()
+        }
+    }
+    private func refreshDetails() {
+        let details = attribution?.rows.map{$0.0+" "+$0.1} ?? []
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityValue((lines+details).joined(separator:"，"))
+        needsDisplay = true
+    }
     func request(_ cell:RankCell, in map:MapView, immediate:Bool = false) {
         if onChart {dismiss()}
-        guard let node = cell.node,!map.panel.tally.active else {dismiss();return}
+        guard !map.scanning,let node = cell.node,!map.panel.tally.active else {dismiss();return}
         if item === node && !immediate {return}
         delay?.invalidate()
         item = node
@@ -128,6 +177,7 @@ final class InspectionCard:NSView {
     func present(_ cell:RankCell,in map:MapView) {
         guard let node=cell.node, node === item,cell.isDescendant(of:map.panel) else {dismiss();return}
         let row = cell.convert(cell.bounds,to:map)
+        classify(node,in:map)
         lines = cell.inspectionLines
         place(in:map,rowY:row.midY)
     }
@@ -153,6 +203,7 @@ final class InspectionCard:NSView {
     private func showSector(_ node:Node,in map:MapView) {
         let url = map.diskURL(node)
         let path = url?.path ?? node.parent.flatMap{map.diskURL($0)}?.path ?? map.current.name
+        classify(node,in:map)
         let querying = node.canQueryUsage && url != nil
         lines = node.inspection(path:path,total:map.current.size,usage:querying ? "正在查询" : "—")
         place(in:map)
@@ -160,8 +211,12 @@ final class InspectionCard:NSView {
         lookup = map.panel.usage.request(url) { [weak self,weak map,weak node] date in
             guard let self,let map,let node,self.onChart,self.item === node,map.hover === node else {return}
             self.lines = node.inspection(path:path,total:map.current.size,usage:ActivityDate.exact(date))
-            self.needsDisplay = true
+            self.refreshDetails()
         }
+    }
+    private var attributionHeight:CGFloat {
+        guard let attribution else {return 0}
+        return CGFloat(attribution.rows.count)*21+14
     }
     private func place(in map:MapView,rowY:CGFloat? = nil) {
         let width = min(342,map.bounds.width-24)
@@ -171,7 +226,7 @@ final class InspectionCard:NSView {
         pathText = NSAttributedString(string:lines[1],attributes:[.font:NSFont.systemFont(ofSize:12),
             .foregroundColor:NSColor.secondaryLabelColor,.paragraphStyle:style])
         let size = pathText.boundingRect(with:NSSize(width:width-30,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading])
-        let fixed = CGFloat(lines.count-1)*21+28
+        let fixed = CGFloat(lines.count-1)*21+28+attributionHeight
         let limit = onChart ? min(104,map.bounds.midY-fixed-32) : 104
         pathHeight = max(21,min(limit,ceil(size.height)+5))
         let height = fixed+pathHeight
@@ -186,7 +241,7 @@ final class InspectionCard:NSView {
             frame = NSRect(x:map.bounds.width-width-6,y:max(8,min(rowY-height/2,map.bounds.height-height-8)),width:width,height:height)
         } else {return}
         isHidden = false
-        needsDisplay = true
+        refreshDetails()
     }
     override func draw(_ dirtyRect:NSRect) {
         let outline = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:14,yRadius:14)
@@ -194,13 +249,24 @@ final class InspectionCard:NSView {
         outline.fill()
         NSColor.separatorColor.setStroke()
         outline.stroke()
+        // Size and attribution form the first section. Existing timestamps stay together.
+        let extra = attributionHeight
+        if let attribution {
+            let top = 55+pathHeight
+            for (i,row) in attribution.rows.enumerated() {
+                let y = top+CGFloat(i)*21
+                label(row.0,R(x:15,y:y,width:62,height:21),12,.secondaryLabelColor)
+                label(row.1,R(x:85,y:y,width:bounds.width-100,height:21),12,.labelColor,i==0 ? .semibold:.medium,.right)
+            }
+            box(R(x:15,y:top+extra-9,width:bounds.width-30,height:1),.separatorColor)
+        }
         for (i,line) in lines.enumerated() {
             if i==1 {
                 pathText.draw(with:NSRect(x:15,y:36,width:bounds.width-30,height:pathHeight-2),
                               options:[.usesLineFragmentOrigin,.usesFontLeading,.truncatesLastVisibleLine])
                 continue
             }
-            let frame = NSRect(x:15,y:13+CGFloat(i)*21+(i>1 ? pathHeight-21:0),width:bounds.width-30,height:21)
+            let frame = NSRect(x:15,y:13+CGFloat(i)*21+(i>1 ? pathHeight-21:0)+(i>2 ? extra:0),width:bounds.width-30,height:21)
             let parts = line.components(separatedBy:"\t")
             if parts.count==2 {
                 label(parts[0],frame,12,.secondaryLabelColor)
