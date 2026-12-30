@@ -351,7 +351,7 @@ final class OrbitSettings: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     case 7: developer()
     case 9: templateEditor.install(p)
     default:
-      p.title("Orbit 2.0 Beta 8")
+      p.title("Orbit 2.0 Beta 9")
       p.note("Apple Silicon · macOS 26 及以上\n诊断记录仅保留在内存中，最多 100 条，不记录问题、文件名或完整路径。")
       p.row(
         "最近活动", p.button("刷新") { [unowned self] in render() },

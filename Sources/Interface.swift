@@ -427,6 +427,7 @@ final class RankCell:NSTableCellView {
 }
 
 private final class PanelBacking:NSView {
+    override var isFlipped:Bool {true}
     override func draw(_ dirtyRect:NSRect) {
         let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         box(bounds,panelSurface.withAlphaComponent(opaque ? 1 : 0.94),20)
@@ -443,7 +444,15 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
     var cleaning = false
     let tray = PendingTray()
     let review = PendingReview()
-    var reviewing:Bool {!review.isHidden}
+    // A covered view can still receive keyboard focus and draw a focus ring
+    // above its sibling. Only the current page belongs in the key-view loop.
+    var reviewing:Bool {
+        get {!review.isHidden}
+        set {
+            backing.isHidden = newValue
+            review.isHidden = !newValue
+        }
+    }
     var dragNodes:[Node] = []
     var receiver:PendingReceiver?
     let addSelection = NSButton(title:"加入待清理",target:nil,action:nil)
@@ -535,16 +544,16 @@ final class RankPanel:NSVisualEffectView,NSTableViewDelegate,NSTableViewDataSour
         selectAllBox.controlSize = .small
         selectAllBox.allowsMixedState = true
         selectAllBox.setAccessibilityLabel("全选当前列表")
-        for v:NSView in [upButton,heading,total,folderButton,askButton,map.rankingControl,summary,selectAllBox,timeMenu,scroll,empty] {addSubview(v)}
+        for v:NSView in [upButton,heading,total,folderButton,askButton,map.rankingControl,summary,selectAllBox,timeMenu,scroll,empty] {backing.addSubview(v)}
         addSelection.controlSize = .small
         addSelection.bezelStyle = .rounded
         addSelection.target = self
         addSelection.action = #selector(collectSelection)
         addSelection.toolTip = "将已选项目加入待清理（⌘⌫）"
         addSelection.isHidden = true
-        addSubview(addSelection)
+        backing.addSubview(addSelection)
         tray.setup(self)
-        addSubview(tray)
+        backing.addSubview(tray)
         review.setup(self)
         addSubview(review)
         scroll.contentView.postsBoundsChangedNotifications = true

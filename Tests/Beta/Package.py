@@ -2,14 +2,20 @@
 
 import json
 import pathlib
+import plistlib
 import subprocess
 import sys
 
 app = pathlib.Path(sys.argv[1]).resolve()
 bridge = app / "Contents/MacOS/orbit-cli"
 subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+assert info["CFBundleIdentifier"] == "local.orbit.diskprototype.alpha"
+assert info["CFBundleVersion"] == "39"
+assert info["CFBundleShortVersionString"] == "2.0.0"
+assert info["LSMinimumSystemVersion"] == "26.0"
 version = subprocess.check_output([bridge, "--version"], text=True).strip()
-assert version == "Orbit 2.0.0-beta.8"
+assert version == "Orbit 2.0.0-beta.9"
 requests = [
     ("tools/list", {}),
     ("initialize", {"protocolVersion": "2025-11-25"}),

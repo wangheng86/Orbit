@@ -31,13 +31,23 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 **扫描只读取目录和文件元数据。** 扫描和加入列表不会更改文件。**在「待清理」中确认后会真实移动或删除文件。** 扫描结果和列表保存在内存中，退出后清空。
 
-## Orbit 2.0 Beta 8
+## Orbit 2.0 Beta 9
 
-[已发布版本](https://github.com/wangheng86/Orbit/releases) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
+[下载 Beta 9](https://github.com/wangheng86/Orbit/releases/tag/v2.0.0-beta.9) · [已发布版本](https://github.com/wangheng86/Orbit/releases) · [1.0 正式版](https://github.com/wangheng86/Orbit/releases/tag/v1.0.0)
 
 退出旧测试版，解压 ZIP 并将 **Orbit Beta.app** 放入「应用程序」后再接入助手。Beta 沿用 Alpha 的偏好和注册记录，请勿同时运行两者。可与 1.0 并存。包采用 Apple Development 签名，未经 Apple 公证，macOS 可能阻止启动。请核对随附的 SHA-256。
 
-### 两个入口，按需选用
+### 在另一台 Mac 上验证归属识别
+
+无需连接 AI。完成扫描后，在旭日图下方点「全部占用」→「应用与项目」。先不要手动关联目录，以便观察自动识别结果。
+
+1. 记录扫描范围、已统计总量和「自动归属」容量。用自动归属容量除以已统计总量，可得到本次扫描的自动归属占比。不同 Mac 的数据构成和可访问范围会影响这个比例。
+2. 在「项目与服务」里抽查几个熟悉的大项目。核对右侧的数据位置、类型和底部判断依据，尤其注意同名项目、嵌套依赖、数据库和备份。
+3. 在「未归属」里查看占用最大的几项。记录能确定归属却遗漏的目录，区分漏识别与错误归属。反馈时只需提供目录结构示例、数量与容量，建议隐去真实路径和项目名。
+
+详见[本地应用与项目归属](#本地应用与项目归属开发版)和[自动化验证方法](Tests/ProjectSpace/README.md)。
+
+### AI 协作的两个入口
 
 - **我想问一个文件。** 扫描后选中项目，点「询问 AI」或按 ⇧⌘I，在主窗口右侧选用 Codex、DeepSeek Harness 或 WorkBuddy Code。也可以在「设置 → AI 连接」点「连接问答」。沿用助手自己的登录和默认模型，首次使用前请在对应助手中登录。无需安装 Orbit CLI、开启访问或填写模型。首次发送可选择仅分享统计，或同时附带名称和脱敏的上级目录线索。以后按 Return 或点「发送」直接提问，点眼睛可先预览。可在「设置 → 隐私与安全」调整分享范围。
 - **我想从助手里查看扫描结果。** 在同一页点对应助手的「开启访问」。Codex 使用 CLI 注册，DSH 桌面版和 WorkBuddy 写入各自的用户配置。若从 Alpha 升级后显示「修复接入」，点它更新路径。重启对应助手或重新加载其 MCP 服务，然后在助手里发起请求。回到 Orbit 只批准自己发起的连接，默认仅共享统计。遇到同名冲突或不支持的配置格式，Orbit 会停止并提示。其他客户端仍可从「开发者」复制通用配置。
@@ -172,6 +182,8 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 每个文件的已分配容量只计一次。父目录会扣除单列的子项，可能小于图中同一目录的总占用。共享容器在「应用与工具」中单列，自动归属和手动关联均不计入共享部分。系统和个人分类依据目录位置。未归属中即使能识别出数据库、模型或归档，仍不推断所属项目。归属不能直接推算可释放空间。
 
+<img src="docs/images/project-space.png" width="826" alt="示例服务的数据库、训练数据、备份、日志和部署版本分项">
+
 ### 项目和服务如何识别
 
 - **项目结构**会核对同一目录中的多个线索，例如 Git 的 HEAD 与对象目录、项目清单与锁文件、源码目录或运行环境。项目以根路径区分，同名目录不会自动合并。项目内的依赖按用途分项，容量归到相应项目。
@@ -259,7 +271,7 @@ Orbit 是一款原生 macOS 磁盘空间分析工具。先看哪一类目录占�
 
 ## 从源码构建
 
-当前分支版本为 **2.0.0-beta.8**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
+当前分支版本为 **2.0.0-beta.9**。仅构建 arm64，最低部署目标为 macOS 26.0。运行验证环境为 Apple Silicon、macOS 27。构建脚本使用 `/Applications/Xcode.app` 和系统框架，无需安装第三方依赖。需要本机钥匙串中可用于签名的 Apple Development 身份。
 
 ```sh
 git clone --branch beta/2.0 https://github.com/wangheng86/Orbit.git
@@ -312,6 +324,7 @@ xcrun clang++ -std=c++20 Tests/Privacy.cpp -o .build/privacy
 | [RecentBar.swift](Sources/RecentBar.swift) · [RecentJournal.swift](Sources/RecentJournal.swift) · [Recent.hpp](Sources/Recent.hpp) | 图表下方的时间筛选、按卷回放系统事件、匹配扫描结果与目录汇总 |
 | [Tree.swift](Sources/Tree.swift) · [Colors.swift](Sources/Colors.swift) | 扇区布局、小项合并、文件排行、OKLCH 分支配色和 OKLab 插值 |
 | [Themes.swift](Sources/Themes.swift) · [Navigation.swift](Sources/Navigation.swift) · [Interactions.swift](Sources/Interactions.swift) | 主题选择、历史导航、触控板手势与悬停卡片 |
+| [ProjectEvidence.swift](Sources/ProjectEvidence.swift) · [ProjectSpace.swift](Sources/ProjectSpace.swift) · [ProjectBindings.swift](Sources/ProjectBindings.swift) | 按需分析项目结构与服务声明，汇总空间和管理手动关联 |
 | [AppAttribution.swift](Sources/AppAttribution.swift) · [AttributionIndex.swift](Sources/AttributionIndex.swift) | 本地目录规则、应用与组件索引、签名声明和共享组核对 |
 | [main.swift](Sources/main.swift) · [Interface.swift](Sources/Interface.swift) | AppKit 窗口、旭日图、原生表格、扫描进度和界面检查 |
 | [Activity.swift](Sources/Activity.swift) · [Tally.swift](Sources/Tally.swift) | 时间信息、异步查询、范围选择与合计 |

@@ -187,8 +187,8 @@ extension RankPanel {
         map.clearFocus()
         if map.divider?.shown == false {map.divider?.setShown(true,animated:false)}
         tray.setHover(false)
-        review.isHidden = false
-        window?.makeFirstResponder(review.table)
+        reviewing = true
+        window?.makeFirstResponder(review)
         refreshPending()
     }
     func closePending() {
@@ -199,7 +199,7 @@ extension RankPanel {
         review.suggestions.releaseRows()
         review.selection = Tally(active:true)
         review.focus = nil
-        review.isHidden = true
+        reviewing = false
         review.table.deselectAll(nil)
         window?.makeFirstResponder(rows)
         map?.updateAgeSummary()
@@ -549,6 +549,7 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
     var focus:Tally?
     var chartSelection:Tally {focus ?? selection}
     override var isFlipped:Bool {true}
+    override var acceptsFirstResponder:Bool {true}
     func setup(_ panel:RankPanel) {
         self.panel = panel
         isHidden = true
@@ -651,6 +652,8 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         focus = nil
         let count = panel.pending.entries.count
         let isEmpty = count == 0
+        // Move focus before AppKit hides the focused table or clear button.
+        if isEmpty && !scroll.isHidden {window?.makeFirstResponder(self)}
         amount.stringValue = bytes(selection.amount)
         caption.stringValue = "已选 \(items.count.formatted()) / \(count.formatted()) 项"
         amount.setAccessibilityLabel("已勾选项目占用 "+amount.stringValue)
@@ -667,6 +670,7 @@ final class PendingReview:NSView,NSTableViewDataSource,NSTableViewDelegate {
         table.deselectAll(nil)
         table.reloadData()
         refreshSuggestions()
+        if !showingSuggestions && !isEmpty && window?.firstResponder === self {window?.makeFirstResponder(table)}
         panel.map?.updateAgeSummary()
         panel.map?.needsDisplay = true
     }
