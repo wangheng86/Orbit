@@ -133,8 +133,13 @@ final class InspectionCard:NSView {
         clearAttribution()
         classified = node
         guard !map.scanning,node.canQueryUsage,node.groupStart == nil,
-              let path = map.diskURL(node)?.path,
-              let query = ProjectAttribution.request(for:node,path:path) else {return}
+              let path = map.diskURL(node)?.path else {return}
+        let request = ProjectAttribution.request(for:node,path:path)
+        if let info = ProjectBindings.card(node,path:path,map:map,fallback:request?.initial) {
+            attribution = info
+            return
+        }
+        guard let query = request else {return}
         attribution = query.initial
         guard query.initial.basis == .pending else {return}
         let scan = map.workspace.scanID

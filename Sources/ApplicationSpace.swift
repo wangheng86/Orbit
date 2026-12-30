@@ -3,6 +3,13 @@ import Foundation
 /// A location is a disjoint allocation, not necessarily the entire size of its anchor.
 /// The route is valid only for the original scan. No Node or storage survives in the report.
 struct ApplicationSpace: Sendable {
+  enum Domain: String, CaseIterable, Sendable {
+    case application = "应用与工具"
+    case project = "项目与服务"
+    case system = "系统数据"
+    case personal = "个人目录"
+    case unknown = "未归属"
+  }
   struct Location: Sendable {
     let route: [Int]
     let path: String
@@ -15,6 +22,8 @@ struct ApplicationSpace: Sendable {
     let shared: Bool
     let locations: [Location]
     let size: Int
+    var domain: Domain = .application
+    var groupID: String?
     var categories: [(AppAttribution.Category, Int)] {
       var totals = [AppAttribution.Category: Int]()
       for row in locations { totals[row.info.category, default: 0] += row.size }

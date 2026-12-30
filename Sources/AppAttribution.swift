@@ -37,6 +37,12 @@ struct AppAttribution: Hashable, Sendable {
     case history = "历史记录"
     case project = "项目文件"
     case download = "下载资源"
+    case dataset = "数据集与训练数据"
+    case dbFile = "数据库文件"
+    case release = "部署版本"
+    case personal = "个人目录"
+    case system = "系统数据"
+    case unclassified = "用途待核实"
   }
   // Recovery describes the consequence of losing this data, never permission to remove it.
   enum Recovery: String, Sendable, CaseIterable {
@@ -51,13 +57,13 @@ struct AppAttribution: Hashable, Sendable {
     if let hint { return hint }
     switch category {
     case .database, .disk, .archive, .backup, .userData, .profile, .originals, .messages,
-      .credentials, .repository, .history, .project:
+      .credentials, .repository, .history, .project, .dataset, .dbFile, .personal:
       return .protect
-    case .application, .resource, .tools, .extensions, .environment: return .required
+    case .application, .resource, .tools, .extensions, .environment, .system, .release: return .required
     case .network, .web, .state, .container, .shared, .support, .preference, .appData, .simulator,
       .models:
       return .mixed
-    case .cache, .logs, .build, .packages, .sdk, .download, .updater: return .unknown
+    case .cache, .logs, .build, .packages, .sdk, .download, .updater, .unclassified: return .unknown
     }
   }
   enum Basis: String, Sendable {
@@ -71,6 +77,12 @@ struct AppAttribution: Hashable, Sendable {
     case ambiguous = "多个匹配"
     case unknown = "目录类型"
     case pending = "正在核对"
+    case workspace = "项目结构"
+    case service = "服务声明"
+    case deployment = "部署结构"
+    case manual = "手动关联"
+    case placement = "目录位置"
+    case format = "文件类型"
   }
   let products: [String]
   let category: Category
@@ -78,6 +90,7 @@ struct AppAttribution: Hashable, Sendable {
   var manager: String? = nil
   var component = false
   var hint: Recovery? = nil
+  var evidence: String? = nil
 
   // Even a build or download directory can contain a local database, model or credential.
   func protectingFile(_ filename: String?) -> Self {
@@ -104,6 +117,8 @@ struct AppAttribution: Hashable, Sendable {
       key = "可能关联"
     } else if component {
       key = "关联组件"
+    } else if basis == .manual || basis == .workspace || basis == .deployment || basis == .service {
+      key = "关联归属"
     } else if basis == .rule || basis == .structure {
       key = "关联产品"
     } else {

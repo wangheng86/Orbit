@@ -7,7 +7,8 @@ phase=${1:-p2}
 case "$phase" in
   p2) output=.build/attr2 ;;
   p3) output=.build/attr3 ;;
-  *) echo "usage: $0 [p2|p3]"; exit 2 ;;
+  p35) output=.build/attr35 ;;
+  *) echo "usage: $0 [p2|p3|p35]"; exit 2 ;;
 esac
 mkdir -p "$output"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -28,7 +29,13 @@ for mode in before after; do
     cp -R Design "$dest/"
   fi
   flags="-D WITH_ATTRIBUTION"
-  if [[ $phase == p2 || $mode == before ]]; then
+  if [[ $phase != p35 || $mode == before ]]; then
+    for file in AppAttribution ApplicationSpace ApplicationSpacePanel RecentBar RankingActions Interactions; do
+      git show "98ecc63:Sources/$file.swift" > "$dest/Sources/$file.swift"
+    done
+    rm "$dest"/Sources/{ProjectEvidence,ProjectSpace,ProjectBindings}.swift
+  fi
+  if [[ $phase == p2 || ( $phase == p3 && $mode == before ) ]]; then
     for file in RecentBar DataKnowledge AttributionIndex; do
       git show "ef96c23:Sources/$file.swift" > "$dest/Sources/$file.swift"
     done
@@ -55,6 +62,9 @@ for range in full limited; do
     order=(before after after before after before before after)
     if [[ $phase == p3 ]]; then order+=(before after after before); fi
     if [[ ${2:-} == --quick ]]; then order=(before after after before); fi
+    if [[ $phase == p35 && ${2:-} == --reverse ]]; then
+      order=(after before before after before after after before)
+    fi
     for mode in "${order[@]}"; do
         row=$("$mode/.build/orbit-beta/Orbit Beta.app/Contents/MacOS/Orbit" --alpha-check "${args[@]}")
         echo "$mode,$row" >> timing.csv

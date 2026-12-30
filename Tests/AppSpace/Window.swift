@@ -150,6 +150,10 @@ import AppKit
       (".gradle/caches/modules-2/dist", 115),
       (".cache/huggingface/hub/model", 50), ("Dev/package.json", 1),
       ("Dev/node_modules/module/one", 83),
+      ("示例服务/versions/1/bin/start", 1), ("示例服务/versions/1/bin/stop", 1),
+      ("示例服务/versions/2/bin/start", 1), ("示例服务/versions/2/bin/stop", 1),
+      ("示例服务/storage/state.sqlite", 101), ("示例服务/storage/batch.parquet", 57),
+      ("示例服务/backups/archive.zip", 32), ("示例服务/logs/run.log", 8),
       ("Docs/node_modules/readme", 41), ("Docs/unrelated", 280),
       ("Photos/A.photoslibrary/originals/file", 55),
       ("Library/Group Containers/group.com.apple.reminders/one", 10),
@@ -167,6 +171,14 @@ import AppKit
     try snapshot(window.contentView!, "entry")
     // Rebase display paths only, without changing the immutable scan or writing user files.
     map.source = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    let service = map.root.children.first { $0.name == "示例服务" }!
+    let storage = service.children.first { $0.name == "storage" }!
+    let db = storage.children.first { $0.name == "state.sqlite" }!
+    let preview = ProjectBindings.card(db, path: map.diskURL(db)!.path, map: map, fallback: nil)
+    precondition(
+      preview?.basis == .deployment && preview?.category == .dbFile
+        && preview?.products == [service.name])
+    precondition(bar.overview == nil && !map.inspector.hasAttributionIndex)
     bar.showApplications()
     let panel = bar.overview!
     precondition(panel.report == nil)
@@ -179,11 +191,12 @@ import AppKit
     let result = panel.report!
     precondition(
       result.total == map.root.size
-        && result.assigned + result.shared + result.other == result.total)
-    precondition(result.shared == 10 * 8192 && result.other == (280 + 41 + 1) * 8192)
+        && result.totals.values.reduce(0, +) == result.total)
+    precondition(result.shared == 10 * 8192 && result.other == (280 + 41) * 8192)
     precondition(
       result.products.first?.name == "Xcode" && result.products.first?.size == 686 * 8192)
-    precondition(result.products.first { $0.name == "Node.js" }?.size == 83 * 8192)
+    precondition(
+      result.products.first { $0.name == "Dev" && $0.domain == .project }?.size == 84 * 8192)
     precondition(
       panel.locations.contains {
         $0.path.hasSuffix("secret.sqlite") && $0.info.recovery == .protect
@@ -204,6 +217,70 @@ import AppKit
     panel.filterRecovery()
     precondition(panel.locations.count == 1 && panel.locations[0].info.recovery == .protect)
     try snapshot(panel.sheet.contentView!, "filtered")
+    panel.domains.selectedSegment = 2
+    panel.refreshSearch()
+    precondition(panel.products.count == 2 && panel.products.first?.name == service.name)
+    let after = ProjectBindings.card(db, path: map.diskURL(db)!.path, map: map, fallback: nil)
+    precondition(after == preview)
+    try snapshot(panel.sheet.contentView!, "projects")
+    panel.domains.selectedSegment = 5
+    panel.refreshSearch()
+    precondition(panel.products.count == 1 && panel.products.first?.name == "Docs")
+    try snapshot(panel.sheet.contentView!, "unknown")
+    precondition(ProjectBindings.load().isEmpty)
+    let folder = map.root.children.first { $0.name == "Docs" }!
+    precondition(
+      map.panel.actions(for: folder).items.contains {
+        $0.action == #selector(RankPanel.editAssociation(_:))
+      })
+    panel.editAssociation()
+    try await wait { panel.sheet.attachedSheet != nil }
+    let modal = panel.sheet.attachedSheet!
+    try await Task.sleep(nanoseconds: 250_000_000)
+    modal.displayIfNeeded()
+    try snapshot(modal.contentView!, "binding")
+    panel.sheet.endSheet(modal, returnCode: .alertFirstButtonReturn)
+    try await wait { panel.report?.manual == (280 + 41) * 8192 }
+    precondition(panel.products.isEmpty && ProjectBindings.load().count == 1)
+    let card = ProjectBindings.card(
+      folder, path: map.diskURL(folder)!.path, map: map, fallback: nil)
+    precondition(card?.basis == .manual && card?.products == ["Docs"])
+    panel.domains.selectedSegment = 2
+    panel.refreshSearch()
+    precondition(panel.products.first?.name == "Docs")
+    try snapshot(panel.sheet.contentView!, "manual")
+    panel.editAssociation()
+    try await wait { panel.sheet.attachedSheet != nil }
+    panel.sheet.endSheet(panel.sheet.attachedSheet!, returnCode: .alertThirdButtonReturn)
+    try await wait { panel.report?.manual == 0 }
+    precondition(panel.report?.other == result.other && ProjectBindings.load().isEmpty)
+    // Attach another directory to an existing application, then restore it.
+    panel.domains.selectedSegment = 5
+    panel.refreshSearch()
+    panel.editAssociation()
+    try await wait { panel.sheet.attachedSheet != nil }
+    let dialog = panel.sheet.attachedSheet!
+    func popup(_ view: NSView) -> NSPopUpButton? {
+      if let input = view as? NSPopUpButton { return input }
+      for child in view.subviews { if let found = popup(child) { return found } }
+      return nil
+    }
+    let list = popup(dialog.contentView!)!
+    let application = list.itemArray.first { $0.title.hasSuffix("Xcode") }!
+    list.select(application)
+    list.sendAction(list.action, to: list.target)
+    panel.sheet.endSheet(dialog, returnCode: .alertFirstButtonReturn)
+    try await wait { panel.report?.manual == (280 + 41) * 8192 }
+    let merged = panel.report!.products.first { $0.name == "Xcode" }!
+    precondition(merged.domain == .application && merged.size == (686 + 280 + 41) * 8192)
+    precondition(
+      merged.locations.contains { $0.info.basis == .manual && $0.info.category == .appData })
+    ProjectBindings.edit(folder, in: map, parent: panel.sheet)
+    try await wait { panel.sheet.attachedSheet != nil }
+    panel.sheet.endSheet(panel.sheet.attachedSheet!, returnCode: .alertThirdButtonReturn)
+    try await wait { panel.report?.manual == 0 }
+    precondition(ProjectBindings.load().isEmpty && panel.report?.other == result.other)
+    panel.domains.selectedSegment = 0
     panel.search.stringValue = "no-match"
     panel.refreshSearch()
     precondition(panel.products.isEmpty && panel.locations.isEmpty)
@@ -244,8 +321,11 @@ import AppKit
     bar.showApplications()
     try await wait { bar.overview?.report != nil }
     precondition(
-      bar.overview?.report?.products.isEmpty == true && bar.overview?.report?.other == map.root.size
+      bar.overview?.report?.assigned == 0 && bar.overview?.report?.other == map.root.size
     )
+    bar.overview!.domains.selectedSegment = 2
+    bar.overview!.refreshSearch()
+    precondition(bar.overview!.products.isEmpty)
     try snapshot(bar.overview!.sheet.contentView!, "empty")
     bar.overview?.close()
     print(

@@ -83,15 +83,15 @@ final class RecentBar:NSView {
         verify.controlSize = .small
         verify.target = self
         verify.action = #selector(checkHistory)
-        applications.title = "应用空间总览"
+        applications.title = "应用与项目"
         applications.image = NSImage(systemSymbolName:"square.grid.2x2",accessibilityDescription:nil)
         applications.imagePosition = .imageLeading
         applications.bezelStyle = .accessoryBarAction
         applications.controlSize = .small
         applications.target = self
         applications.action = #selector(showApplications)
-        applications.toolTip = "按应用汇总本次扫描的所有目录"
-        applications.setAccessibilityLabel("应用空间总览")
+        applications.toolTip = "按应用、项目和数据目录汇总本次扫描"
+        applications.setAccessibilityLabel("应用与项目")
         addSubview(applications)
         caption.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular)
         caption.alignment = .center

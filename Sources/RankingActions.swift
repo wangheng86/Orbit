@@ -59,6 +59,10 @@ extension RankPanel:NSMenuItemValidation {
         if let hover = map.hover,hover.groupStart == nil {return hover}
         return map.realDirectory
     }
+    @objc func editAssociation(_ item:NSMenuItem) {
+        guard let map,let window,let node = item.representedObject as? Node else {return}
+        ProjectBindings.edit(node,in:map,parent:window)
+    }
     @objc private func askAboutItem(_ item:NSMenuItem) {
         map?.workspace.ask(item.representedObject as? Node)
     }
@@ -126,6 +130,9 @@ extension RankPanel:NSMenuItemValidation {
             add("撤销待清理更改",#selector(undoPending),"arrow.uturn.backward","z")
         }
         menu.addItem(.separator())
+        if let map,let node,ProjectBindings.path(node,in:map) != nil {
+            add("关联到应用或项目…",#selector(editAssociation(_:)),"link")
+        }
         add("询问 AI…",#selector(askAboutItem(_:)),"sparkles")
         add("在 Finder 中显示",#selector(revealItem),"magnifyingglass","\r")
         menu.addItem(.separator())

@@ -80,15 +80,26 @@ private final class SpaceRow: NSTableCellView {
       bar.frame = R(x: 8, y: 31, width: width, height: 4)
     }
   }
+  static func color(for domain: ApplicationSpace.Domain) -> NSColor {
+    switch domain {
+    case .application: return .controlAccentColor
+    case .project: return .systemTeal
+    case .system: return .systemPurple
+    case .personal: return .systemOrange
+    case .unknown: return .secondaryLabelColor
+    }
+  }
   func bind(_ product: ApplicationSpace.Product, maxSize: Int) {
     name.stringValue = product.name
     amount.stringValue = bytes(product.size)
     needsLayout = true
     bar.parts = [
-      (product.size, product.shared ? .systemPurple : .controlAccentColor),
+      (product.size, Self.color(for: product.domain)),
       (maxSize - product.size, .quaternaryLabelColor),
     ]
-    toolTip = product.name + " · " + amount.stringValue
+    toolTip = [
+      product.domain.rawValue, product.name, amount.stringValue, product.locations.first?.path,
+    ].compactMap { $0 }.joined(separator: "  ·  ")
     setAccessibilityLabel(toolTip)
     updateColors()
   }
@@ -111,8 +122,8 @@ private final class SpaceRow: NSTableCellView {
     toolTip = [
       location.path, info.products.joined(separator: "、"),
       name.stringValue + " · " + info.basis.rawValue,
-      info.recovery.rawValue, amount.stringValue,
-    ].joined(separator: "\n")
+      info.evidence ?? "", info.recovery.rawValue, amount.stringValue,
+    ].filter { !$0.isEmpty }.joined(separator: "\n")
     setAccessibilityLabel(toolTip)
     updateColors()
   }
@@ -129,22 +140,27 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
   private weak var root: Node?
   private var task: Task<Void, Never>?
   private var request: UUID?
-  private(set) var report: ApplicationSpace?
+  private(set) var report: ProjectSpace?
   private(set) var products = [ApplicationSpace.Product]()
   private(set) var locations = [ApplicationSpace.Location]()
   private var categories: [AppAttribution.Category] = []
   private var hints: [AppAttribution.Recovery] = []
   private var typedRows = [ApplicationSpace.Location]()
   let sheet = NSPanel(
-    contentRect: R(x: 0, y: 0, width: 826, height: 554), styleMask: [.titled], backing: .buffered,
+    contentRect: R(x: 0, y: 0, width: 826, height: 588), styleMask: [.titled], backing: .buffered,
     defer: false)
-  private let content = SpaceContent(frame: R(x: 0, y: 0, width: 826, height: 554))
-  private let body = SpaceContent(frame: R(x: 0, y: 88, width: 826, height: 406))
+  private let content = SpaceContent(frame: R(x: 0, y: 0, width: 826, height: 588))
+  private let body = SpaceContent(frame: R(x: 0, y: 122, width: 826, height: 406))
   private let scope = NSTextField(labelWithString: "")
   private let totals = NSTextField(labelWithString: "")
   private let allocation = SpaceBar()
   private let status = NSTextField(labelWithString: "")
   private let spinner = NSProgressIndicator()
+  private let coverage = NSTextField(labelWithString: "")
+  private let link = NSButton(title: "编辑关联…", target: nil, action: nil)
+  let domains = NSSegmentedControl(
+    labels: ["全部"] + ApplicationSpace.Domain.allCases.map(\.rawValue), trackingMode: .selectOne,
+    target: nil, action: nil)
   let search = NSSearchField()
   let apps = NSTableView(), detail = NSTableView()
   private let title = NSTextField(labelWithString: "")
@@ -165,22 +181,34 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     self.scanID = map.workspace.scanID
     self.root = map.root
     super.init()
-    sheet.title = "应用空间总览"
+    sheet.title = "应用与项目空间"
     sheet.contentView = content
     sheet.isReleasedWhenClosed = false
-    let heading = NSTextField(labelWithString: "应用空间总览")
+    let heading = NSTextField(labelWithString: "应用与项目空间")
     heading.font = .systemFont(ofSize: 19, weight: .semibold)
     heading.frame = R(x: 22, y: 16, width: 180, height: 26)
     scope.font = .systemFont(ofSize: 12)
     scope.textColor = .secondaryLabelColor
     scope.lineBreakMode = .byTruncatingMiddle
     scope.frame = R(x: 22, y: 45, width: 296, height: 18)
-    totals.frame = R(x: 308, y: 29, width: 496, height: 21)
+    totals.frame = R(x: 258, y: 19, width: 546, height: 21)
+    coverage.frame = R(x: 321, y: 45, width: 483, height: 18)
+    coverage.alignment = .right
+    coverage.font = .systemFont(ofSize: 12)
+    coverage.textColor = .secondaryLabelColor
+    domains.frame = R(x: 19, y: 86, width: 788, height: 27)
+    domains.segmentDistribution = .fillEqually
+    domains.target = self
+    domains.action = #selector(refreshSearch)
+    domains.selectedSegment = 0
+    domains.setAccessibilityLabel("按归属筛选")
+    domains.isHidden = true
     totals.alignment = .right
     totals.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
     allocation.frame = R(x: 22, y: 71, width: 782, height: 7)
     for v: NSView in [
-      heading, scope, totals, allocation, body, spinner, status, note, locate, done,
+      heading, scope, totals, coverage, domains, allocation, body, spinner, status, note, link,
+      locate, done,
     ] { content.addSubview(v) }
     spinner.style = .spinning
     spinner.isDisplayedWhenStopped = false
@@ -190,9 +218,9 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     status.textColor = .secondaryLabelColor
     status.maximumNumberOfLines = 2
     search.frame = R(x: 19, y: 8, width: 235, height: 28)
-    search.placeholderString = "搜索应用或工具"
+    search.placeholderString = "搜索应用、项目或目录"
     search.delegate = self
-    search.setAccessibilityLabel("搜索应用或工具")
+    search.setAccessibilityLabel("搜索应用、项目或目录")
     let divider = NSBox()
     divider.boxType = .separator
     divider.frame = R(x: 271, y: 8, width: 1, height: 385)
@@ -226,26 +254,29 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     ] {
       body.addSubview(v)
     }
-    configure(apps, frame: R(x: 8, y: 43, width: 255, height: 355), height: 44, label: "关联产品，按占用降序")
+    configure(apps, frame: R(x: 8, y: 43, width: 255, height: 355), height: 44, label: "空间分组，按占用降序")
     configure(
       detail, frame: R(x: 279, y: 120, width: 538, height: 278), height: 53, label: "数据位置，按占用降序")
     detail.target = self
     detail.doubleAction = #selector(openLocation)
     let separator = NSBox()
     separator.boxType = .separator
-    separator.frame = R(x: 0, y: 495, width: 826, height: 1)
+    separator.frame = R(x: 0, y: 529, width: 826, height: 1)
     content.addSubview(separator)
     note.font = .systemFont(ofSize: 11)
     note.textColor = .secondaryLabelColor
-    note.frame = R(x: 22, y: 516, width: 556, height: 21)
-    for b in [done, locate] {
+    note.frame = R(x: 22, y: 550, width: 436, height: 21)
+    link.frame = R(x: 464, y: 541, width: 114, height: 36)
+    link.action = #selector(editAssociation)
+    link.isHidden = true
+    for b in [done, locate, link] {
       b.target = self
       b.bezelStyle = .rounded
     }
     done.action = #selector(close)
     done.keyEquivalent = "\u{1b}"
-    done.frame = R(x: 720, y: 507, width: 86, height: 36)
-    locate.frame = R(x: 590, y: 507, width: 118, height: 36)
+    done.frame = R(x: 720, y: 541, width: 86, height: 36)
+    locate.frame = R(x: 590, y: 541, width: 118, height: 36)
     locate.action = #selector(openLocation)
     locate.keyEquivalent = "\r"
   }
@@ -278,15 +309,23 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     else { return false }
     return true
   }
+  func invalidate() {
+    report = nil
+    request = nil
+    task?.cancel()
+    task = nil
+    if sheet.sheetParent != nil { show() }
+  }
   func show() {
-    guard current, let map, let window = map.window, window.attachedSheet == nil,
+    guard current, let map, let window = map.window,
+      window.attachedSheet == nil || window.attachedSheet === sheet,
       let source = map.source, let root, let store = root.storage
     else { return }
     let limited = map.lastScope ?? map.limited
     map.clearFocus()
     scope.stringValue = (limited ? "受限扫描" : "完整扫描") + " · " + root.name + " · " + bytes(root.size)
     scope.toolTip = source.path + "\n" + map.workspace.coverage
-    window.beginSheet(sheet)
+    if sheet.sheetParent == nil { window.beginSheet(sheet) }
     if report != nil {
       sheet.makeFirstResponder(search)
       return
@@ -295,6 +334,11 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     let token = UUID()
     request = token
     body.isHidden = true
+    domains.isHidden = true
+    link.isHidden = true
+    totals.stringValue = ""
+    coverage.stringValue = ""
+    allocation.parts = []
     status.isHidden = false
     locate.isHidden = true
     done.title = "取消"
@@ -304,14 +348,15 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     let update: @Sendable () -> Void = { [weak self] in
       DispatchQueue.main.async { [weak self] in
         guard let self, self.request == token else { return }
-        self.status.stringValue = "正在核对应用与共享容器…"
+        self.status.stringValue = "正在核对应用、项目与服务…"
       }
     }
+    let bindings = ProjectBindings.load()
     task = Task.detached(priority: .userInitiated) { [weak self] in
       do {
-        let data = try await ApplicationSpace.build(
+        let data = try await ProjectSpace.build(
           snapshot, source: source.path, index: AttributionIndex(limited: limited),
-          resolving: update)
+          bindings: bindings, resolving: update)
         try Task.checkCancellation()
         await self?.finish(data, token: token)
       } catch {
@@ -320,7 +365,7 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     }
   }
 
-  private func finish(_ data: ApplicationSpace?, token: UUID) {
+  private func finish(_ data: ProjectSpace?, token: UUID) {
     guard request == token, current, sheet.sheetParent != nil else { return }
     request = nil
     task = nil
@@ -332,10 +377,12 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     }
     report = data
     let summary = NSMutableAttributedString()
-    let parts: [(String, Int, NSColor)] = [
-      ("应用与工具", data.assigned, .controlAccentColor),
-      ("共享", data.shared, .systemPurple), ("其他", data.other, .secondaryLabelColor),
-    ]
+    let labels = ["应用", "项目", "系统", "个人", "未归属"]
+    let parts = ApplicationSpace.Domain.allCases.enumerated().map { i, domain in
+      let amount = data.totals[domain, default: 0]
+      domains.setToolTip(domain.rawValue + "  ·  " + bytes(amount), forSegment: i + 1)
+      return (labels[i], amount, SpaceRow.color(for: domain))
+    }
     for (i, part) in parts.enumerated() {
       summary.append(
         NSAttributedString(
@@ -345,17 +392,23 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
           string: part.0 + " " + bytes(part.1), attributes: [.foregroundColor: NSColor.labelColor]))
     }
     totals.attributedStringValue = summary
-    totals.toolTip = "共享容器只统计一次。其他包括普通文件、未识别或仅名称相符的项目。"
-    allocation.parts = [
-      (data.assigned, .controlAccentColor), (data.shared, .systemPurple),
-      (data.other, .quaternaryLabelColor),
-    ]
-    note.stringValue = "每个文件只计一次，父目录已扣除单列的子项。占用不代表可清理空间。"
+    totals.alignment = .right
+    totals.toolTip = "应用含共享容器 " + bytes(data.shared) + "，共享空间只计一次。"
+    allocation.parts = parts.map { ($0.1, $0.2) }
+    coverage.stringValue =
+      "自动归属 " + bytes(data.assigned - data.manual) + "    手动关联 " + bytes(data.manual) + "    共享 "
+      + bytes(data.shared)
+    coverage.toolTip = "仅统计有归属依据的应用与项目。未归属中 " + bytes(data.byTypeOnly) + " 可按文件类型区分。"
+    note.toolTip = "每个文件只计一次，父目录已扣除单列的子项。占用不代表可清理空间。"
+    note.lineBreakMode = .byTruncatingTail
+    note.stringValue = ""
     if data.products.isEmpty {
       status.stringValue = data.total == 0 ? "本次扫描没有可统计的占用。" : "本次扫描没有明确关联的应用或工具。\n可以尝试扫描更大的目录范围。"
       return
     }
     status.isHidden = true
+    domains.isHidden = false
+    link.isHidden = false
     locate.isHidden = false
     body.isHidden = false
     refreshSearch()
@@ -371,11 +424,13 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
   }
 
   func controlTextDidChange(_ obj: Notification) { refreshSearch() }
-  func refreshSearch() {
+  @objc func refreshSearch() {
+    let index = domains.selectedSegment - 1
     let text = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     products =
       report?.products.filter { p in
-        text.isEmpty || p.name.localizedCaseInsensitiveContains(text)
+        if index >= 0 && p.domain != ApplicationSpace.Domain.allCases[index] { return false }
+        return text.isEmpty || p.name.localizedCaseInsensitiveContains(text)
           || p.locations.contains {
             $0.info.products.contains { $0.localizedCaseInsensitiveContains(text) }
           }
@@ -400,7 +455,7 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
       v.isHidden = !selected
     }
     placeholder.isHidden = selected
-    placeholder.stringValue = "没有匹配的应用或工具"
+    placeholder.stringValue = "此分类下没有匹配项"
     types.removeAllItems()
     categories = []
     guard selected else {
@@ -409,7 +464,7 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     }
     let p = products[apps.selectedRow]
     title.stringValue = p.name
-    title.toolTip = p.name
+    title.toolTip = p.domain.rawValue + "  ·  " + p.name
     total.stringValue = bytes(p.size)
     let totals = p.categories
     categories = totals.map { $0.0 }
@@ -461,7 +516,7 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
       ? typedRows.filter { $0.info.recovery == hints[index] } : typedRows
     count.stringValue = "\(locations.count) 项  ·  " + bytes(locations.reduce(0) { $0 + $1.size })
     reload(detail, count: locations.count)
-    locate.isEnabled = locations.indices.contains(detail.selectedRow)
+    updateLocation()
   }
   func numberOfRows(in tableView: NSTableView) -> Int {
     tableView === apps ? products.count : locations.count
@@ -484,10 +539,38 @@ final class ApplicationSpacePanel: NSObject, NSTableViewDelegate, NSTableViewDat
     if notification.object as? NSTableView === apps {
       selectProduct()
     } else {
-      locate.isEnabled = locations.indices.contains(detail.selectedRow)
+      updateLocation()
     }
   }
 
+  private func updateLocation() {
+    locate.isEnabled = locations.indices.contains(detail.selectedRow)
+    link.isEnabled = false
+    note.stringValue = ""
+    guard locate.isEnabled else { return }
+    let row = locations[detail.selectedRow]
+    let info = row.info
+    let domain = products[apps.selectedRow].domain
+    let reason: String
+    if domain == .unknown {
+      reason = info.basis == .format ? "仅识别文件类型，归属待确认" : "缺少归属证据，可手动关联目录"
+    } else {
+      reason = [info.basis.rawValue, info.evidence].compactMap { $0 }.joined(separator: " · ")
+    }
+    note.stringValue = info.evidence == nil ? domain.rawValue + "  ·  " + reason : reason
+    note.toolTip = note.stringValue + "\n每个文件只计一次，父目录已扣除单列的子项。占用不代表可清理空间。"
+    link.isEnabled = row.folder && info.category != .shared && ProjectBindings.allowed(row.path)
+    link.toolTip = "关联整个目录（含其所有数据类型）"
+  }
+  @objc func editAssociation() {
+    guard current, let map, let root, locations.indices.contains(detail.selectedRow) else { return }
+    var node = root
+    for i in locations[detail.selectedRow].route {
+      guard node.children.indices.contains(i) else { return }
+      node = node.children[i]
+    }
+    ProjectBindings.edit(node, in: map, parent: sheet)
+  }
   @objc func openLocation() {
     guard current, let map, let root, locations.indices.contains(detail.selectedRow) else { return }
     let row = locations[detail.selectedRow]
