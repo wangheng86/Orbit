@@ -2,12 +2,18 @@
 set -eu
 umask 077
 cd "${0:A:h}/../.."
-mkdir -p .build/attr2
-# Both builds use the same working tree. Only the P2 files and inspector change.
+# Both builds use the same working tree. Isolate one phase at a time.
+phase=${1:-p2}
+case "$phase" in
+  p2) output=.build/attr2 ;;
+  p3) output=.build/attr3 ;;
+  *) echo "usage: $0 [p2|p3]"; exit 2 ;;
+esac
+mkdir -p "$output"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export ORBIT_SIGN_IDENTITY="${ORBIT_SIGN_IDENTITY:-$(cat .signing-identity)}"
 root=$PWD
-d=$(mktemp -d "$root/.build/attr2/ab.XXXXXXXX")
+d=$(mktemp -d "$root/$output/ab.XXXXXXXX")
 echo "Output: $d/timing.csv"
 mkdir -p "$d"/{before,after}
 for mode in before after; do
@@ -21,13 +27,22 @@ for mode in before after; do
   else
     cp -R Design "$dest/"
   fi
-  if [[ $mode == before ]]; then
+  flags="-D WITH_ATTRIBUTION"
+  if [[ $phase == p2 || $mode == before ]]; then
+    for file in RecentBar DataKnowledge AttributionIndex; do
+      git show "ef96c23:Sources/$file.swift" > "$dest/Sources/$file.swift"
+    done
+    rm "$dest"/Sources/{ApplicationSpace,ApplicationSpacePanel}.swift
+  else
+    flags="$flags -D WITH_OVERVIEW"
+  fi
+  if [[ $phase == p2 && $mode == before ]]; then
     for file in Interactions AppAttribution; do
       git show "30ecbee:Sources/$file.swift" > "$dest/Sources/$file.swift"
     done
     rm "$dest"/Sources/{DataKnowledge,ProjectAttribution}.swift
   fi
-  sed "s/-Onone -whole-module-optimization/-O -whole-module-optimization -D WITH_ATTRIBUTION/" build-beta.sh >"$dest/build.sh"
+  sed "s/-Onone -whole-module-optimization/-O -whole-module-optimization $flags/" build-beta.sh >"$dest/build.sh"
   cd "$dest"
   sed -i '' 's/^    window.makeKeyAndOrderFront(nil)$/    window.orderOut(nil)/' Sources/main.swift
   zsh build.sh --debug
@@ -37,7 +52,10 @@ echo 'build,limited,scan,ready,visited,bytes,rss' > timing.csv
 for range in full limited; do
     args=()
     [[ "$range" == limited ]] && args+=(--limited)
-    for mode in before after after before after before before after; do
+    order=(before after after before after before before after)
+    if [[ $phase == p3 ]]; then order+=(before after after before); fi
+    if [[ ${2:-} == --quick ]]; then order=(before after after before); fi
+    for mode in "${order[@]}"; do
         row=$("$mode/.build/orbit-beta/Orbit Beta.app/Contents/MacOS/Orbit" --alpha-check "${args[@]}")
         echo "$mode,$row" >> timing.csv
     done

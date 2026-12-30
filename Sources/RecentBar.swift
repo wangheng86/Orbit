@@ -9,6 +9,8 @@ final class RecentBar:NSView {
     let minimum = NSPopUpButton(frame:.zero,pullsDown:false)
     let groupCount = NSPopUpButton(frame:.zero,pullsDown:false)
     let verify = NSButton()
+    let applications = NSButton()
+    private(set) var overview: ApplicationSpacePanel?
     let caption = NSTextField(labelWithString:"")
     private let progress = NSProgressIndicator()
     private let history = OperationQueue(), fast = OperationQueue()
@@ -81,6 +83,16 @@ final class RecentBar:NSView {
         verify.controlSize = .small
         verify.target = self
         verify.action = #selector(checkHistory)
+        applications.title = "应用空间总览"
+        applications.image = NSImage(systemSymbolName:"square.grid.2x2",accessibilityDescription:nil)
+        applications.imagePosition = .imageLeading
+        applications.bezelStyle = .accessoryBarAction
+        applications.controlSize = .small
+        applications.target = self
+        applications.action = #selector(showApplications)
+        applications.toolTip = "按应用汇总本次扫描的所有目录"
+        applications.setAccessibilityLabel("应用空间总览")
+        addSubview(applications)
         caption.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular)
         caption.alignment = .center
         caption.textColor = .secondaryLabelColor
@@ -97,6 +109,7 @@ final class RecentBar:NSView {
         let span = min(472,max(1,bounds.width-16))
         let x = round((bounds.width-span)/2)
         modes.frame = NSRect(x:x,y:2,width:span,height:30)
+        applications.frame = NSRect(x:round(bounds.midX)-64,y:38,width:128,height:26)
         if selected == .small {
             let mid = round(bounds.midX)
             caption.frame = NSRect(x:mid-139,y:42,width:150,height:18)
@@ -112,7 +125,16 @@ final class RecentBar:NSView {
         let left = start+(active?.filter.needsLog == true ? 20 : 0)
         caption.frame = NSRect(x:left,y:42,width:max(1,right-105-left),height:18)
     }
+    @objc func showApplications() {
+        guard let map,selected == .all,!loading,!map.scanning,map.source != nil,
+              map.recentScope == nil,!map.panel.reviewing,!map.panel.cleaning,
+              map.window?.attachedSheet == nil else {return}
+        if overview == nil {overview = ApplicationSpacePanel(map)}
+        overview?.show()
+    }
     func reset() {
+        overview?.close()
+        overview = nil
         stop()
         stamp = Date()
         discardIndex()
@@ -130,6 +152,9 @@ final class RecentBar:NSView {
     func sync() {
         guard let map else {return}
         isHidden = map.source == nil
+        if map.scanning {overview?.close()}
+        applications.isHidden = selected != .all
+        applications.isEnabled = !map.scanning && !loading
         for control:NSControl in [modes,periods,minimum,groupCount] {control.isEnabled = !map.scanning}
         verify.isEnabled = !map.scanning && (checking || !loading)
         map.divider?.arrange()

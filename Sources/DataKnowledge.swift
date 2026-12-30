@@ -230,6 +230,51 @@ enum DataKnowledge {
     "band": Rule("GarageBand", .project), "pvm": Rule("Parallels Desktop", .disk),
     "vmwarevm": Rule("VMware Fusion", .disk),
   ]
+
+  // Reuse the enclosing rule until a more specific one can start. Only the overview
+  // needs these prefix sets. They are never built during disk enumeration.
+  private static let directoryParents: Set<String> = {
+    var parents: Set<String> = [
+      "", "opt", "opt/homebrew", "opt/homebrew/var", "usr", "usr/local", "usr/local/var",
+    ]
+    for key in Array(personal.directories.keys) + Array(system.directories.keys)
+      + Array(personal.files.keys) + Array(system.files.keys)
+    {
+      var p = key[...]
+      while let end = p.lastIndex(of: "/") {
+        p = p[..<end]
+        parents.insert(String(p))
+      }
+    }
+    return parents
+  }()
+  private static let fileParents = Set(
+    (Array(personal.files.keys) + Array(system.files.keys)).map {
+      String($0[..<($0.lastIndex(of: "/") ?? $0.startIndex)])
+    })
+
+  static func refinements(below relative: String) -> (folders: Bool, files: Bool) {
+    let area = relative.hasPrefix("Library/") && relative.filter({ $0 == "/" }).count == 1
+    let files = area || fileParents.contains(relative)
+    if area || directoryParents.contains(relative) { return (true, files) }
+    if relative.hasPrefix("Library/Containers/") {
+      return (relative.split(separator: "/").count < 6, files)
+    }
+    if relative == "Library/Developer/Xcode/DerivedData"
+      || relative.hasPrefix("Library/Developer/Xcode/DerivedData/") {
+      return (relative.split(separator: "/").count < 6, files)
+    }
+    if relative.hasPrefix("Library/Application Support/") || relative.hasPrefix("Library/Caches/") {
+      // Browser profiles and their caches can appear one and two levels below the product.
+      return (relative.split(separator: "/").count < 6, files)
+    }
+    return (false, files)
+  }
+
+  static func isLibraryPackage(_ name: String) -> Bool {
+    guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+    return libraryPackages[name[name.index(after: dot)...].lowercased()] != nil
+  }
   static func lookup(_ parts: [String], directoryDepth depth: Int, personal user: Bool)
     -> AppAttribution?
   {

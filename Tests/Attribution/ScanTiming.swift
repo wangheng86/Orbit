@@ -15,6 +15,9 @@ import AppKit
     #if WITH_ATTRIBUTION
       precondition(!map.inspector.hasAttributionIndex && map.inspector.attribution == nil)
     #endif
+    #if WITH_OVERVIEW
+      precondition(map.recent.overview == nil && map.recent.applications.isEnabled)
+    #endif
     var rss = rusage()
     getrusage(RUSAGE_SELF, &rss)
     print(

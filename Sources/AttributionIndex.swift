@@ -91,8 +91,8 @@ struct IndexedApplication: Sendable {
   }
 }
 
-/// Owned by the inspection card for one scan. No node, map or scan storage crosses actors.
-/// Only a displayed card can trigger enumeration. Signature reads can resume after cancellation.
+/// Owned by a card or an explicitly opened overview for one scan. No node or scan storage
+/// crosses actors. Signature reads can resume after cancellation.
 actor AttributionIndex {
   typealias Application = IndexedApplication
   private let load: @Sendable () throws -> [Application]
@@ -132,6 +132,27 @@ actor AttributionIndex {
       groups = table
     }
     return groups?[id]?.sorted() ?? []
+  }
+  /// Only merge an identified helper when its actual enclosing app is in this catalog.
+  /// Never infer containment from a shared identifier prefix or a similar app name.
+  func productLabel(for query: AttributionRequest) -> String? {
+    let match: Application?
+    switch query {
+    case .library(let id, _, _):
+      guard let candidates = ids[id], candidates.count == 1 else { return nil }
+      match = candidates.first
+    case .package(let path, _): match = paths[path]
+    default: return nil
+    }
+    guard var item = match else { return nil }
+    if item.component, let boundary = item.path.range(of: ".app/Contents/") {
+      let parent = String(item.path[..<boundary.lowerBound]) + ".app"
+      if let host = paths[parent], !host.component { item = host }
+    }
+    if names[item.name]?.contains(where: { $0.identifier != item.identifier }) == true {
+      return item.name + " · " + item.identifier
+    }
+    return item.name
   }
   func resolve(_ query: AttributionRequest) throws -> AppAttribution {
     try Task.checkCancellation()
