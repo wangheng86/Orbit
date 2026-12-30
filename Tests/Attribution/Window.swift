@@ -19,6 +19,39 @@ import AppKit
       exit(1)
     }
   }
+  static func verifyProjectMarkers(_ fixture: URL) throws {
+    let fm = FileManager.default
+    let dir = fixture.appendingPathComponent("test-structure")
+    defer { try? fm.removeItem(at: dir) }
+    for rel in [
+      ".git/objects", "venv/bin", "node_modules/test", ".build", "target", "ordinary/venv/bin",
+      "ordinary/node_modules",
+    ] {
+      try fm.createDirectory(at: dir.appendingPathComponent(rel), withIntermediateDirectories: true)
+    }
+    for rel in [
+      ".git/HEAD", "venv/pyvenv.cfg", "package.json", "node_modules/test/index.js", "Package.swift",
+      ".build/workspace-state.json", "Cargo.toml", "target/.rustc_info.json", "target/.env.local",
+    ] {
+      try Data([1]).write(to: dir.appendingPathComponent(rel))
+    }
+    let tree = try Scanner().scan(dir).root
+    func result(_ rel: String) -> AppAttribution? {
+      let node = rel.split(separator: "/").reduce(tree) { node, part in
+        node.children.first { $0.name == part }!
+      }
+      return ProjectAttribution.request(for: node, path: dir.appendingPathComponent(rel).path)?
+        .initial
+    }
+    precondition(result(".git")?.recovery == .protect)
+    precondition(result("venv")?.category == .environment)
+    precondition(result("node_modules/test/index.js")?.category == .packages)
+    precondition(result(".build")?.recovery == .mixed)
+    precondition(result("target")?.recovery == .rebuild)
+    precondition(result("target/.env.local")?.recovery == .protect)
+    precondition(result("ordinary/venv") == nil && result("ordinary/node_modules") == nil)
+    print("PASS project boundaries and structural evidence")
+  }
   static func verify(_ map: MapView) async throws {
     let fm = FileManager.default
     let fixture = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -26,6 +59,7 @@ import AppKit
     defer { try? fm.removeItem(at: fixture) }
     let dirs = [
       "postgresql@16", "models", "com.apple.TextEdit", "sample", "group.com.apple.reminders",
+      "DerivedData", "Archives", "modules-2",
     ]
     for (i, name) in dirs.enumerated() {
       let d = fixture.appendingPathComponent(name, isDirectory: true)
@@ -33,6 +67,7 @@ import AppKit
       try Data(repeating: 42, count: (dirs.count - i) * 8192).write(
         to: d.appendingPathComponent("example"))
     }
+    try verifyProjectMarkers(fixture)
     let window = map.window!
     window.setContentSize(NSSize(width: 900, height: 745))
     window.appearance = NSAppearance(named: .aqua)
@@ -66,11 +101,24 @@ import AppKit
     precondition(card.attribution?.category == .database && !card.hasAttributionIndex)
     precondition((card.accessibilityValue() as? String)?.contains("PostgreSQL") == true)
     try await Task.sleep(nanoseconds: 180_000_000)
+    precondition(card.attribution?.recovery == .protect)
+    precondition((card.accessibilityValue() as? String)?.contains("先备份") == true)
     try snapshot(card, "database")
     try snapshot(window.contentView!, "ranking")
     inspect(3)
     precondition(card.attribution == nil)
+    display(home + "/Library/Developer/Xcode")
+    inspect(5)
+    precondition(card.attribution?.recovery == .rebuild)
+    try snapshot(card, "build")
+    inspect(6)
+    precondition(card.attribution?.recovery == .protect)
+    try snapshot(card, "archive")
     window.appearance = NSAppearance(named: .darkAqua)
+    display(home + "/.gradle/caches")
+    inspect(7)
+    precondition(card.attribution?.recovery == .download)
+    try snapshot(card, "download")
     display(home + "/.lmstudio")
     let n = map.rankedNode(1)!
     map.hover = n

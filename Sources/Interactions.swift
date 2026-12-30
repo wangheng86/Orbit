@@ -134,7 +134,7 @@ final class InspectionCard:NSView {
         classified = node
         guard !map.scanning,node.canQueryUsage,node.groupStart == nil,
               let path = map.diskURL(node)?.path,
-              let query = AttributionRequest.make(path:path,folder:node.folder) else {return}
+              let query = ProjectAttribution.request(for:node,path:path) else {return}
         attribution = query.initial
         guard query.initial.basis == .pending else {return}
         let scan = map.workspace.scanID
@@ -147,7 +147,7 @@ final class InspectionCard:NSView {
             guard let result = try? await index.resolve(query),!Task.isCancelled,
                   let self,let map,let node,self.visible,self.item === node,self.classified === node,
                   !map.scanning,map.workspace.scanID == scan else {return}
-            // All async states occupy exactly two rows. Do not move the card under the pointer.
+            // All async states occupy the same number of rows. Do not move the card under the pointer.
             self.attribution = result
             self.refreshDetails()
         }
@@ -253,10 +253,20 @@ final class InspectionCard:NSView {
         let extra = attributionHeight
         if let attribution {
             let top = 55+pathHeight
-            for (i,row) in attribution.rows.enumerated() {
+            let rows = attribution.rows
+            for (i,row) in rows.enumerated() {
                 let y = top+CGFloat(i)*21
-                label(row.0,R(x:15,y:y,width:62,height:21),12,.secondaryLabelColor)
-                label(row.1,R(x:85,y:y,width:bounds.width-100,height:21),12,.labelColor,i==0 ? .semibold:.medium,.right)
+                let protect = i == rows.count-1 && attribution.recovery == .protect
+                if protect {
+                    let style = NSImage.SymbolConfiguration(pointSize:11,weight:.semibold)
+                        .applying(.init(paletteColors:[.systemOrange]))
+                    let warning = NSImage(systemSymbolName:"exclamationmark.triangle",accessibilityDescription:nil)?
+                        .withSymbolConfiguration(style)
+                    warning?.draw(in:R(x:14,y:y+4,width:14,height:13),from:.zero,
+                                  operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+                }
+                label(row.0,R(x:protect ? 32:15,y:y,width:62,height:21),12,.secondaryLabelColor)
+                label(row.1,R(x:95,y:y,width:bounds.width-110,height:21),12,.labelColor,i==0 || protect ? .semibold:.medium,.right)
             }
             box(R(x:15,y:top+extra-9,width:bounds.width-30,height:1),.separatorColor)
         }

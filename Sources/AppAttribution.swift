@@ -26,9 +26,43 @@ struct AppAttribution: Hashable, Sendable {
     case disk = "虚拟磁盘"
     case environment = "运行环境"
     case appData = "应用数据"
+    case backup = "备份"
+    case profile = "个人资料"
+    case originals = "媒体资料库"
+    case messages = "消息与附件"
+    case credentials = "凭据与密钥"
+    case repository = "版本库"
+    case extensions = "扩展与插件"
+    case updater = "更新文件"
+    case history = "历史记录"
+    case project = "项目文件"
+    case download = "下载资源"
+  }
+  // Recovery describes the consequence of losing this data, never permission to remove it.
+  enum Recovery: String, Sendable, CaseIterable {
+    case rebuild = "通常可重建"
+    case download = "可能需重新下载"
+    case protect = "重要数据 · 请先备份"
+    case mixed = "可能含用户数据 · 逐项核实"
+    case required = "可能影响应用运行"
+    case unknown = "无法确定 · 请先核实"
+  }
+  var recovery: Recovery {
+    if let hint { return hint }
+    switch category {
+    case .database, .disk, .archive, .backup, .userData, .profile, .originals, .messages,
+      .credentials, .repository, .history, .project:
+      return .protect
+    case .application, .resource, .tools, .extensions, .environment: return .required
+    case .network, .web, .state, .container, .shared, .support, .preference, .appData, .simulator,
+      .models:
+      return .mixed
+    case .cache, .logs, .build, .packages, .sdk, .download, .updater: return .unknown
+    }
   }
   enum Basis: String, Sendable {
     case rule = "目录规则"
+    case structure = "目录结构"
     case package = "应用包"
     case identifier = "标识匹配"
     case sandbox = "沙盒声明"
@@ -43,6 +77,24 @@ struct AppAttribution: Hashable, Sendable {
   let basis: Basis
   var manager: String? = nil
   var component = false
+  var hint: Recovery? = nil
+
+  // Even a build or download directory can contain a local database, model or credential.
+  func protectingFile(_ filename: String?) -> Self {
+    guard recovery == .rebuild || recovery == .download, let name = filename?.lowercased() else {
+      return self
+    }
+    let ext = name.split(separator: ".").last ?? ""
+    guard
+      [
+        "db", "sqlite", "sqlite3", "db-wal", "sqlite-wal", "sqlite3-wal", "key", "pem",
+        "p12", "pfx", "kdbx", "sql", "wallet", "bak", "gguf", "safetensors", "ckpt",
+      ].contains(ext) || name == ".env" || name.hasPrefix(".env.")
+    else { return self }
+    var protected = self
+    protected.hint = .protect
+    return protected
+  }
 
   var rows: [(String, String)] {
     let key: String
@@ -52,7 +104,7 @@ struct AppAttribution: Hashable, Sendable {
       key = "可能关联"
     } else if component {
       key = "关联组件"
-    } else if basis == .rule {
+    } else if basis == .rule || basis == .structure {
       key = "关联产品"
     } else {
       key = "关联应用"
@@ -74,6 +126,7 @@ struct AppAttribution: Hashable, Sendable {
       ? category.rawValue : category.rawValue + " · " + basis.rawValue
     var result = [(key, value), ("数据类型", detail)]
     if let manager { result.append(("管理工具", manager)) }
+    result.append(("恢复提示", recovery.rawValue))
     return result
   }
 }
@@ -102,60 +155,7 @@ enum AttributionRequest: Equatable, Hashable, Sendable {
     return path.hasPrefix(prefix + "/") ? String(path.dropFirst(prefix.count)) : path
   }
 
-  private typealias Kind = AppAttribution.Category
-  private struct Rule {
-    let product: String
-    let category: Kind
-    let manager: String?
-    init(_ product: String, _ category: Kind, _ manager: String? = nil) {
-      self.product = product
-      self.category = category
-      self.manager = manager
-    }
-    var request: AttributionRequest {
-      .known(.init(products: [product], category: category, basis: .rule, manager: manager))
-    }
-  }
-  private static let personal: [String: Rule] = [
-    "Library/Developer/Xcode/DerivedData": Rule("Xcode", .build),
-    "Library/Developer/Xcode/Archives": Rule("Xcode", .archive),
-    "Library/Developer/Xcode/UserData": Rule("Xcode", .userData),
-    "Library/Developer/Xcode/iOS DeviceSupport": Rule("Xcode", .support),
-    "Library/Developer/CoreSimulator": Rule("CoreSimulator", .simulator),
-    "Library/Android/sdk": Rule("Android SDK", .sdk),
-    ".android/avd": Rule("Android Emulator", .simulator),
-    ".android/cache": Rule("Android SDK", .cache),
-    ".gradle/caches": Rule("Gradle", .cache), ".gradle/wrapper": Rule("Gradle", .tools),
-    ".gradle/daemon": Rule("Gradle", .appData),
-    ".lmstudio": Rule("LM Studio", .appData), ".lmstudio/models": Rule("LM Studio", .models),
-    ".lmstudio/conversations": Rule("LM Studio", .userData),
-    ".lmstudio/projects": Rule("LM Studio", .userData),
-    ".ollama/models": Rule("Ollama", .models), ".cache/huggingface": Rule("Hugging Face", .cache),
-    ".cache/uv": Rule("uv", .cache), ".local/share/uv": Rule("uv", .tools),
-    ".codex": Rule("Codex", .appData), ".codex/sessions": Rule("Codex", .userData),
-    ".cache/codex-runtimes": Rule("Codex", .environment),
-    ".claude": Rule("Claude Code", .appData), ".local/share/claude": Rule("Claude Code", .tools),
-    ".cargo": Rule("Cargo", .appData), ".cargo/registry": Rule("Cargo", .packages),
-    ".npm": Rule("npm", .appData), ".npm/_cacache": Rule("npm", .cache),
-    ".npm/_logs": Rule("npm", .logs), ".pub-cache": Rule("Dart pub", .cache),
-    ".dartServer": Rule("Dart", .appData), "Library/pnpm": Rule("pnpm", .appData),
-    ".nuget": Rule("NuGet", .appData), ".local/share/NuGet": Rule("NuGet", .appData),
-    "miniconda3": Rule("Miniconda", .environment),
-    "Library/Caches/Homebrew": Rule("Homebrew", .cache),
-    "Library/Caches/ms-playwright": Rule("Playwright", .cache),
-    "Library/Caches/node-gyp": Rule("node-gyp", .cache), "Library/Caches/pip": Rule("pip", .cache),
-    "Library/Caches/Google/Chrome": Rule("Google Chrome", .cache),
-    "Library/Application Support/Google/Chrome": Rule("Google Chrome", .support),
-  ]
-  private static let system: [String: Rule] = [
-    "Library/Developer/CommandLineTools": Rule("Command Line Tools", .tools),
-    "Library/Developer/CoreSimulator": Rule("CoreSimulator", .simulator),
-    "opt/homebrew/Cellar": Rule("Homebrew", .packages),
-    "opt/homebrew/Caskroom": Rule("Homebrew", .packages),
-    "usr/local/Cellar": Rule("Homebrew", .packages),
-    "usr/local/Caskroom": Rule("Homebrew", .packages),
-  ]
-  private static let areas: [String: Kind] = [
+  private static let areas: [String: AppAttribution.Category] = [
     "Containers": .container, "Group Containers": .shared, "Application Support": .support,
     "Caches": .cache, "Preferences": .preference, "Logs": .logs, "HTTPStorages": .network,
     "WebKit": .web, "Saved Application State": .state,
@@ -179,20 +179,8 @@ enum AttributionRequest: Equatable, Hashable, Sendable {
         (personalPath ? user : "/") + parts[0...i].joined(separator: "/"),
         root: i == parts.count - 1)
     }
-    if !personalPath, depth >= 4, parts[2] == "var",
-      parts[0] == "opt" && parts[1] == "homebrew" || parts[0] == "usr" && parts[1] == "local"
-    {
-      let pg = parts[3]
-      if pg == "postgresql"
-        || pg.range(of: "^postgresql@[0-9]+$", options: .regularExpression) != nil
-      {
-        return Rule("PostgreSQL", .database, "Homebrew").request
-      }
-    }
-    // Longest prefix wins. Limit to the maximum rule depth even for very deep paths.
-    let rules = personalPath ? personal : system
-    for n in (1...min(depth, 4)).reversed() {
-      if let rule = rules[parts.prefix(n).joined(separator: "/")] { return rule.request }
+    if let hit = DataKnowledge.lookup(parts, directoryDepth: depth, personal: personalPath) {
+      return .known(hit)
     }
     guard parts[0] == "Library", parts.count >= 3, var area = areas[parts[1]] else { return nil }
     var id = parts[2]

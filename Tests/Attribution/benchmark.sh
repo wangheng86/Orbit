@@ -2,12 +2,12 @@
 set -eu
 umask 077
 cd "${0:A:h}/../.."
-mkdir -p .build/attr1
-# Both builds use the same working tree. Only the P1 files and inspector change.
+mkdir -p .build/attr2
+# Both builds use the same working tree. Only the P2 files and inspector change.
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export ORBIT_SIGN_IDENTITY="${ORBIT_SIGN_IDENTITY:-$(cat .signing-identity)}"
 root=$PWD
-d=$(mktemp -d "$root/.build/attr1/ab.XXXXXXXX")
+d=$(mktemp -d "$root/.build/attr2/ab.XXXXXXXX")
 echo "Output: $d/timing.csv"
 mkdir -p "$d"/{before,after}
 for mode in before after; do
@@ -22,13 +22,12 @@ for mode in before after; do
     cp -R Design "$dest/"
   fi
   if [[ $mode == before ]]; then
-    git show 2faf74f:Sources/Interactions.swift > "$dest/Sources/Interactions.swift"
-    rm "$dest"/Sources/{AppAttribution,AttributionIndex}.swift
-    flag=""
-  else
-    flag="-D WITH_ATTRIBUTION"
+    for file in Interactions AppAttribution; do
+      git show "30ecbee:Sources/$file.swift" > "$dest/Sources/$file.swift"
+    done
+    rm "$dest"/Sources/{DataKnowledge,ProjectAttribution}.swift
   fi
-  sed "s/-Onone -whole-module-optimization/-O -whole-module-optimization $flag/" build-beta.sh >"$dest/build.sh"
+  sed "s/-Onone -whole-module-optimization/-O -whole-module-optimization -D WITH_ATTRIBUTION/" build-beta.sh >"$dest/build.sh"
   cd "$dest"
   sed -i '' 's/^    window.makeKeyAndOrderFront(nil)$/    window.orderOut(nil)/' Sources/main.swift
   zsh build.sh --debug

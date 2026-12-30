@@ -36,6 +36,63 @@ import Foundation
     precondition(
       request("~/Library/Containers/com.docker.docker/Data/Docker.raw", false)?.initial.category
         == .disk)
+    let recoveryCases: [(String, Bool, AppAttribution.Recovery)] = [
+      ("~/Library/Developer/Xcode/DerivedData", true, .rebuild),
+      ("~/Library/Developer/Xcode/DerivedData/MyApp/SourcePackages/checkouts", true, .mixed),
+      ("~/Library/Developer/Xcode/DerivedData/MyApp/Settings.sqlite", false, .protect),
+      ("~/Library/Developer/Xcode/DerivedData/MyApp/Settings.sqlite-wal", false, .protect),
+      ("~/Library/Developer/Xcode/Archives", true, .protect),
+      ("~/Library/Developer/Xcode/UserData", true, .protect),
+      ("~/Library/Developer/CoreSimulator/Devices", true, .protect),
+      ("~/Library/Developer/CoreSimulator/Caches", true, .rebuild),
+      ("~/.gradle/caches/modules-2", true, .download),
+      ("~/.dsh/sessions/session.json", false, .protect),
+      ("~/.codex/auth.json", false, .protect),
+      ("~/.codex/sessions", true, .protect),
+      ("~/.lmstudio/models", true, .mixed),
+      ("~/.lmstudio/credentials", true, .protect),
+      ("~/.ollama/models/blobs", true, .mixed),
+      ("~/Library/Application Support/MobileSync/Backup", true, .protect),
+      ("~/Library/Application Support/Google/Chrome/Default/Bookmarks", false, .protect),
+      ("~/Library/Application Support/Google/Chrome/Default/Code Cache", true, .rebuild),
+      ("~/Library/Caches/Google/Chrome/Profile 1/Cache/secret.p12", false, .protect),
+      ("~/Library/Application Support/Code/Backups", true, .protect),
+      ("~/Library/Application Support/Code/User/History", true, .protect),
+      ("~/Library/Application Support/Code/Cache", true, .unknown),
+      ("~/Library/Application Support/Code/CachedData", true, .rebuild),
+      ("~/Library/Application Support/Cursor/GPUCache", true, .rebuild),
+      ("~/Library/Application Support/Code/node_modules/GPUCache", true, .mixed),
+      ("~/Library/Caches/Unrecognized", true, .unknown),
+      ("~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", false, .protect),
+      ("~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files", true, .protect),
+      ("~/Library/Group Containers/group.shared", true, .mixed),
+      ("~/Pictures/Example.photoslibrary/originals", true, .protect),
+      ("~/Movies/Events.fcpbundle", true, .protect),
+      ("~/Documents/Example.pvm", true, .protect),
+      ("/opt/homebrew/var/postgresql@16/base", true, .protect),
+      ("/opt/homebrew/var/mysql@8.4", true, .protect),
+      ("/opt/homebrew/Cellar", true, .required),
+      ("/System/Volumes/Data~/Library/Caches/Homebrew/downloads", true, .download),
+    ]
+    for (path, folder, expected) in recoveryCases {
+      let result = request(path, folder)?.initial
+      precondition(result?.recovery == expected, path)
+      precondition(result?.rows.last?.1 == expected.rawValue, path)
+    }
+    for path in [
+      "~/Documents/file.photoslibrary", "~/project/Code/Backups/db",
+      "~/project/Library/Caches/Code",
+      "/opt/homebrew/var/mysql@8.", "/opt/homebrew/var/mariadb-test",
+    ] {
+      precondition(request(path, false) == nil, path)
+    }
+    precondition(request("/opt/homebrew/var/mysql@8.") == nil)
+    precondition(
+      request("~/Library/Application Support/Code-Old/User")?.initial.category == .support)
+    precondition(request("~/.codex/auth.json", true)?.initial.category != .credentials)
+    print(
+      "PASS recovery policy", recoveryCases.count, "paths, unknown, near misses and file boundaries"
+    )
     let editor = IndexedApplication(
       path: "/Applications/Editor.app", identifier: "org.editor", name: "Editor", component: false)
     let helper = IndexedApplication(
